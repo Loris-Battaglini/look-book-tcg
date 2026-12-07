@@ -24,6 +24,9 @@ app.get("/api/health", async (req, res) => {
   }
 });
 
+const usersRouter = require("./routes/users");
+app.use("/api/users", usersRouter);
+
 app.listen(PORT, () => {
   console.log(`Server avviato su http://localhost:${PORT}`);
 });

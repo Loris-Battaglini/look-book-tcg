@@ -1,64 +1,71 @@
-CREATE DATABASE IF NOT EXISTS lookbook_psa;
+DROP DATABASE IF EXISTS lookbook_psa;
+CREATE DATABASE lookbook_psa CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE lookbook_psa;
 
-CREATE TABLE IF NOT EXISTS users (
+-- 1. Utenti
+CREATE TABLE users (
   id INT AUTO_INCREMENT PRIMARY KEY,
-  first_name VARCHAR(100) NOT NULL,
-  last_name VARCHAR(100) NOT NULL,
-  email VARCHAR(150) NOT NULL UNIQUE,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  username VARCHAR(50) NOT NULL UNIQUE,
+  email VARCHAR(120) NOT NULL UNIQUE,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS products (
+-- 2. Carte gradate (PSA, BGS, CGC, ARS, TAG, ecc.)
+CREATE TABLE products (
   id INT AUTO_INCREMENT PRIMARY KEY,
   owner_id INT NOT NULL,
-  name VARCHAR(150) NOT NULL,
-  set_code VARCHAR(30) NULL,
-  card_number VARCHAR(50) NULL,
-  psa_grade TINYINT NOT NULL,
-  cert_number VARCHAR(50) NULL,
-  notes TEXT NULL,
-  price DECIMAL(10, 2) NULL,
-  status ENUM('AVAILABLE', 'IN_SWAP', 'SWAPPED') DEFAULT 'AVAILABLE',
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT fk_products_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+  title VARCHAR(150) NOT NULL,
+  set_name VARCHAR(100),
+  language VARCHAR(30) DEFAULT 'EN',
+  grading_company VARCHAR(20) NOT NULL,
+  grade DECIMAL(3,1) NOT NULL,
+  cert_number VARCHAR(50) NOT NULL,
+  estimated_value DECIMAL(10,2) NOT NULL,
+  notes TEXT,
+  status ENUM('available', 'in_negotiation', 'in_collection', 'completed') DEFAULT 'available',
+  final_value DECIMAL(10,2) NULL,
+  completed_at TIMESTAMP NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_products_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT uq_slab_cert UNIQUE (grading_company, cert_number)
 );
 
-CREATE TABLE IF NOT EXISTS product_photos (
+-- 3. Segnalazioni / tentativi su cert_number già registrati (anti-fake)
+CREATE TABLE slab_reports (
   id INT AUTO_INCREMENT PRIMARY KEY,
-  product_id INT NOT NULL,
-  file_path VARCHAR(255) NOT NULL,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT fk_photos_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+  reporter_user_id INT NOT NULL,
+  existing_product_id INT NOT NULL,
+  grading_company VARCHAR(20) NOT NULL,
+  cert_number VARCHAR(50) NOT NULL,
+  attempted_title VARCHAR(150),
+  notes TEXT,
+  status ENUM('pending_review', 'resolved') DEFAULT 'pending_review',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_reports_user FOREIGN KEY (reporter_user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_reports_product FOREIGN KEY (existing_product_id) REFERENCES products(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS swap_orders (
+-- 4. Scambi (multi-carta + conguaglio in denaro)
+CREATE TABLE swap_orders (
   id INT AUTO_INCREMENT PRIMARY KEY,
   proposer_id INT NOT NULL,
   receiver_id INT NOT NULL,
-  status ENUM('PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED') DEFAULT 'PENDING',
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  cash_adjustment DECIMAL(10,2) DEFAULT 0.00,
+  status ENUM('pending', 'accepted', 'rejected', 'cancelled') DEFAULT 'pending',
+  notes TEXT,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_swap_proposer FOREIGN KEY (proposer_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_swap_receiver FOREIGN KEY (receiver_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS swap_order_products (
+-- 5. Carte coinvolte in uno scambio ('offered' = offerte da chi propone, 'requested' = richieste al ricevente)
+CREATE TABLE swap_order_products (
   id INT AUTO_INCREMENT PRIMARY KEY,
   swap_order_id INT NOT NULL,
   product_id INT NOT NULL,
-  offered_by_user_id INT NOT NULL,
+  side ENUM('offered', 'requested') NOT NULL,
   CONSTRAINT fk_sop_order FOREIGN KEY (swap_order_id) REFERENCES swap_orders(id) ON DELETE CASCADE,
   CONSTRAINT fk_sop_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
-  CONSTRAINT fk_sop_user FOREIGN KEY (offered_by_user_id) REFERENCES users(id) ON DELETE CASCADE
+  CONSTRAINT uq_swap_product UNIQUE (swap_order_id, product_id)
 );
-
-CREATE TABLE IF NOT EXISTS charities (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  name VARCHAR(150) NOT NULL,
-  description TEXT NOT NULL,
-  focus_area VARCHAR(100) NOT NULL
-);
-
-INSERT INTO charities (name, description, focus_area) VALUES
-('Giocare in Corsia', 'Progetti ludici e creativi per bambini e ragazzi in ospedale.', 'Infanzia e benessere'),
-('Ludoteche Solidali', 'Spazi di aggregazione e gioco educativo per giovani in contesti fragili.', 'Educazione e inclusione');
