@@ -22,7 +22,7 @@ router.get("/", async (req, res) => {
   }
 });
 
-// POST /api/products - Crea una slab o registra segnalazione anti-fake
+// inizio POST /api/products - Crea una slab o registra segnalazione anti-fake
 router.post("/", async (req, res) => {
   const ownerId = Number(req.body.owner_id);
   const title = clean(req.body.title);
