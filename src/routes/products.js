@@ -114,4 +114,85 @@ router.post("/", async (req, res) => {
   }
 });
 
+// GET /api/products/sold - Storico slab vendute/scambiate (stile eBay Sold)
+router.get("/sold", async (req, res) => {
+  try {
+    const [rows] = await db.query(`
+      SELECT
+        p.id,
+        p.title,
+        p.set_name,
+        p.language,
+        p.grading_company,
+        p.grade,
+        p.cert_number,
+        p.estimated_value,
+        u.username AS current_owner
+      FROM products p
+      JOIN users u ON u.id = p.owner_id
+      WHERE p.status = 'completed'
+      ORDER BY p.id DESC
+    `);
+
+    res.json(rows);
+  } catch (err) {
+    console.error("Errore GET /api/products/sold:", err);
+    res
+      .status(500)
+      .json({ error: "Errore nel recupero dello storico vendite" });
+  }
+});
+
+// PATCH /api/products/:id/relist - Rimette in vetrina una carta dalla collezione privata
+router.patch("/:id/relist", async (req, res) => {
+  const productId = Number(req.params.id);
+  const ownerId = Number(req.body.owner_id);
+
+  if (!productId || !ownerId) {
+    return res
+      .status(400)
+      .json({ error: "ID prodotto e owner_id sono obbligatori" });
+  }
+
+  try {
+    const [rows] = await db.query(
+      "SELECT id, owner_id, status FROM products WHERE id = ?",
+      [productId],
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ error: "Carta non trovata" });
+    }
+
+    const product = rows[0];
+
+    if (product.owner_id !== ownerId) {
+      return res
+        .status(403)
+        .json({ error: "Non sei il proprietario di questa carta" });
+    }
+
+    if (product.status !== "in_collection") {
+      return res.status(400).json({
+        error: `Puoi rilistare solo carte in collezione (stato attuale: ${product.status})`,
+      });
+    }
+
+    await db.query("UPDATE products SET status = 'available' WHERE id = ?", [
+      productId,
+    ]);
+
+    res.json({
+      id: productId,
+      status: "available",
+      message: "Carta rimessa in vetrina con successo",
+    });
+  } catch (err) {
+    console.error("Errore PATCH /api/products/:id/relist:", err);
+    res
+      .status(500)
+      .json({ error: "Errore durante la rilistatura della carta" });
+  }
+});
+
 module.exports = router;
