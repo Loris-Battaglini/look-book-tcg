@@ -92,6 +92,115 @@ router.post("/", async (req, res) => {
         "Servono proposer_id, almeno una carta in requested_product_ids e un cash_adjustment valido",
     });
   }
+
+  const allProductIds = [...new Set([...offeredIds, ...requestedIds])];
+  const connection = await db.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    // 1. Controlla che il proponente esista
+    const [users] = await connection.query(
+      "SELECT id FROM users WHERE id = ?",
+      [proposerId],
+    );
+    if (users.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ error: "Utente proponente non trovato" });
+    }
+
+    // 2. Controlla che tutte le carte esistano
+    const placeholders = allProductIds.map(() => "?").join(", ");
+    const [products] = await connection.query(
+      `SELECT id, owner_id, status FROM products WHERE id IN (${placeholders})`,
+      allProductIds,
+    );
+
+    if (products.length !== allProductIds.length) {
+      await connection.rollback();
+      return res
+        .status(404)
+        .json({ error: "Una o più carte selezionate non esistono" });
+    }
+
+    // 3. Controlla stato e proprietà di ogni carta coinvolta
+    for (const product of products) {
+      if (product.status !== "available") {
+        await connection.rollback();
+        return res.status(409).json({
+          error: `La carta #${product.id} non è disponibile (stato attuale: ${product.status})`,
+        });
+      }
+
+      if (offeredIds.includes(product.id) && product.owner_id !== proposerId) {
+        await connection.rollback();
+        return res.status(403).json({
+          error: `Non puoi offrire la carta #${product.id} perché non è tua`,
+        });
+      }
+
+      if (
+        requestedIds.includes(product.id) &&
+        product.owner_id === proposerId
+      ) {
+        await connection.rollback();
+        return res.status(400).json({
+          error: `Non puoi richiedere la tua stessa carta #${product.id}`,
+        });
+      }
+    }
+
+    // 4. Inserisce la testata in swap_orders
+    const [orderResult] = await connection.query(
+      `INSERT INTO swap_orders (proposer_id, cash_adjustment, message, status)
+       VALUES (?, ?, ?, 'pending')`,
+      [proposerId, cashAdjustment, message],
+    );
+    const swapOrderId = orderResult.insertId;
+
+    // 5. Inserisce le carte in swap_order_products ('offered' e 'requested')
+    for (const productId of offeredIds) {
+      await connection.query(
+        `INSERT INTO swap_order_products (swap_order_id, product_id, side)
+         VALUES (?, ?, 'offered')`,
+        [swapOrderId, productId],
+      );
+    }
+
+    for (const productId of requestedIds) {
+      await connection.query(
+        `INSERT INTO swap_order_products (swap_order_id, product_id, side)
+         VALUES (?, ?, 'requested')`,
+        [swapOrderId, productId],
+      );
+    }
+
+    // 6. Aggiorna le carte coinvolte a 'in_negotiation'
+    await connection.query(
+      `UPDATE products SET status = 'in_negotiation' WHERE id IN (${placeholders})`,
+      allProductIds,
+    );
+
+    await connection.commit();
+
+    res.status(201).json({
+      id: swapOrderId,
+      proposer_id: proposerId,
+      offered_product_ids: offeredIds,
+      requested_product_ids: requestedIds,
+      cash_adjustment: cashAdjustment,
+      message,
+      status: "pending",
+    });
+  } catch (err) {
+    await connection.rollback();
+    console.error("Errore POST /api/swaps:", err);
+    res
+      .status(500)
+      .json({ error: "Errore nella creazione della proposta di scambio" });
+  } finally {
+    connection.release();
+  }
 });
 
 module.exports = router;
