@@ -2,6 +2,7 @@ const express = require("express");
 const db = require("../db");
 
 const router = express.Router();
+const clean = require("../utils/clean");
 
 // GET /api/users - Lista utenti
 router.get("/", async (req, res) => {
@@ -18,12 +19,8 @@ router.get("/", async (req, res) => {
 
 // POST /api/users - Crea un nuovo utente
 router.post("/", async (req, res) => {
-  const username =
-    typeof req.body.username === "string" ? req.body.username.trim() : "";
-  const email =
-    typeof req.body.email === "string"
-      ? req.body.email.trim().toLowerCase()
-      : "";
+  const username = clean(req.body.username);
+  const email = clean(req.body.email).toLowerCase();
 
   if (!username || !email) {
     return res.status(400).json({
