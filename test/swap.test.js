@@ -441,3 +441,45 @@ test("POST /api/swaps crea la proposta (201) e porta le carte a in_negotiation",
     getConnStub.restore();
   }
 });
+
+test("PATCH /api/swaps/:id rifiuta la modifica se ordine non e in stato pending", async () => {
+  const handler = getPatchHandler(swapsRouter);
+
+  const fakeConn = {
+    beginTransaction: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub().callsFake(async (sql) => {
+      const queryText = String(sql);
+
+      if (queryText.includes("FROM swap_orders")) {
+        return [[{ id: 10, proposer_id: 1, status: "accepted" }]];
+      }
+
+      return [[]];
+    }),
+  };
+
+  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
+
+  const req = {
+    params: { id: "10" },
+    body: { responder_id: 2, action: "accept" },
+  };
+  const res = createMockRes();
+
+  try {
+    await handler(req, res);
+
+    assert.ok(
+      res.statusCode >= 400 && res.statusCode < 500,
+      `Atteso status 4xx per ordine non pending, ricevuto ${res.statusCode}`,
+    );
+    assert.equal(fakeConn.rollback.calledOnce, true);
+    assert.equal(fakeConn.commit.called, false);
+    assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
