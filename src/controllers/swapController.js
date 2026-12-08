@@ -1,0 +1,225 @@
+// src/controllers/swapController.js
+const db = require("../db");
+const { clean } = require("../utils/clean");
+
+function isValidPositiveInt(value) {
+  const num = Number(value);
+  return Number.isInteger(num) && num > 0;
+}
+
+function isValidDateString(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim());
+}
+
+async function restoreProductsIfUnused(conn, productIds) {
+  for (const productId of productIds) {
+    const [pendingOthers] = await conn.query(
+      `
+      SELECT COUNT(*) AS total
+      FROM swap_order_products sop
+      JOIN swap_orders so ON so.id = sop.swap_order_id
+      WHERE sop.product_id = ?
+        AND so.status = 'pending'
+      `,
+      [productId],
+    );
+
+    if (Number(pendingOthers[0]?.total || 0) === 0) {
+      await conn.query(
+        "UPDATE products SET status = 'available' WHERE id = ?",
+        [productId],
+      );
+    }
+  }
+}
+
+// GET /api/swaps con filtri opzionali: product_id, date, from, to
+async function getSwaps(req, res) {
+  try {
+    const query = req.query || {};
+    const conditions = [];
+    const params = [];
+
+    if (
+      query.product_id !== undefined &&
+      String(query.product_id).trim() !== ""
+    ) {
+      if (!isValidPositiveInt(query.product_id)) {
+        return res
+          .status(400)
+          .json({ error: "Parametro product_id non valido" });
+      }
+      conditions.push(`
+        EXISTS (
+          SELECT 1
+          FROM swap_order_products sop_filter
+          WHERE sop_filter.swap_order_id = so.id
+            AND sop_filter.product_id = ?
+        )
+      `);
+      params.push(Number(query.product_id));
+    }
+
+    if (query.date !== undefined && String(query.date).trim() !== "") {
+      const dateStr = String(query.date).trim();
+      if (!isValidDateString(dateStr)) {
+        return res
+          .status(400)
+          .json({ error: "Parametro date non valido (usa YYYY-MM-DD)" });
+      }
+      conditions.push(
+        "so.created_at >= ? AND so.created_at < DATE_ADD(?, INTERVAL 1 DAY)",
+      );
+      params.push(`${dateStr} 00:00:00`, `${dateStr} 00:00:00`);
+    } else {
+      if (query.from !== undefined && String(query.from).trim() !== "") {
+        const fromStr = String(query.from).trim();
+        if (!isValidDateString(fromStr)) {
+          return res
+            .status(400)
+            .json({ error: "Parametro from non valido (usa YYYY-MM-DD)" });
+        }
+        conditions.push("so.created_at >= ?");
+        params.push(`${fromStr} 00:00:00`);
+      }
+
+      if (query.to !== undefined && String(query.to).trim() !== "") {
+        const toStr = String(query.to).trim();
+        if (!isValidDateString(toStr)) {
+          return res
+            .status(400)
+            .json({ error: "Parametro to non valido (usa YYYY-MM-DD)" });
+        }
+        conditions.push("so.created_at < DATE_ADD(?, INTERVAL 1 DAY)");
+        params.push(`${toStr} 00:00:00`);
+      }
+    }
+    // ... resto uguale
+
+    const whereClause =
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+    const [orders] = await db.query(
+      `
+      SELECT
+        so.id,
+        so.proposer_id,
+        u.username AS proposer_username,
+        so.cash_adjustment,
+        so.status,
+        so.created_at
+      FROM swap_orders so
+      JOIN users u ON u.id = so.proposer_id
+      ${whereClause}
+      ORDER BY so.created_at DESC
+      `,
+      params,
+    );
+
+    if (orders.length === 0) {
+      return res.json([]);
+    }
+
+    const orderIds = orders.map((o) => o.id);
+    const placeholders = orderIds.map(() => "?").join(", ");
+
+    const [items] = await db.query(
+      `
+      SELECT
+        sop.swap_order_id,
+        sop.side,
+        p.id AS product_id,
+        p.title,
+        p.grading_company,
+        p.grade,
+        p.cert_number,
+        p.estimated_value,
+        p.owner_id
+      FROM swap_order_products sop
+      JOIN products p ON p.id = sop.product_id
+      WHERE sop.swap_order_id IN (${placeholders})
+      `,
+      orderIds,
+    );
+
+    const grouped = orders.map((order) => ({
+      ...order,
+      offered_products: items.filter(
+        (item) => item.swap_order_id === order.id && item.side === "offered",
+      ),
+      requested_products: items.filter(
+        (item) => item.swap_order_id === order.id && item.side === "requested",
+      ),
+    }));
+
+    return res.json(grouped);
+  } catch (err) {
+    console.error("Errore GET /api/swaps:", err);
+    return res.status(500).json({ error: "Errore nel recupero degli scambi" });
+  }
+}
+
+// DELETE /api/swaps/:id
+async function deleteSwap(req, res) {
+  if (!isValidPositiveInt(req.params.id)) {
+    return res.status(400).json({ error: "ID scambio non valido" });
+  }
+
+  const swapId = Number(req.params.id);
+  const connection = await db.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    const [orders] = await connection.query(
+      "SELECT id, status FROM swap_orders WHERE id = ?",
+      [swapId],
+    );
+
+    if (orders.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ error: "Proposta di scambio non trovata" });
+    }
+
+    if (orders[0].status !== "pending") {
+      await connection.rollback();
+      return res.status(409).json({
+        error: `Impossibile eliminare uno scambio già gestito (stato attuale: ${orders[0].status})`,
+      });
+    }
+
+    const [linkedProducts] = await connection.query(
+      "SELECT DISTINCT product_id FROM swap_order_products WHERE swap_order_id = ?",
+      [swapId],
+    );
+    const productIds = linkedProducts.map((row) => row.product_id);
+
+    await connection.query(
+      "DELETE FROM swap_order_products WHERE swap_order_id = ?",
+      [swapId],
+    );
+    await connection.query("DELETE FROM swap_orders WHERE id = ?", [swapId]);
+
+    await restoreProductsIfUnused(connection, productIds);
+
+    await connection.commit();
+    return res.status(200).json({
+      id: swapId,
+      message: "Proposta di scambio eliminata con successo",
+    });
+  } catch (err) {
+    await connection.rollback();
+    console.error("Errore DELETE /api/swaps/:id:", err);
+    return res
+      .status(500)
+      .json({ error: "Errore durante l'eliminazione dello scambio" });
+  } finally {
+    connection.release();
+  }
+}
+
+module.exports = {
+  getSwaps,
+  deleteSwap,
+  restoreProductsIfUnused,
+};

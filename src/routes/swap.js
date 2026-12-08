@@ -1,8 +1,12 @@
 const express = require("express");
 const db = require("../db");
 const { clean } = require("../utils/clean");
+const { getSwaps, deleteSwap } = require("../controllers/swapController");
 
 const router = express.Router();
+
+router.get("/", getSwaps);
+router.delete("/:id", deleteSwap);
 
 // inizio GET /api/swaps - Lista proposte di scambio con carte offerte e richieste
 router.get("/", async (req, res) => {
