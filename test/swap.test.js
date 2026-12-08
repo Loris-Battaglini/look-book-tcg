@@ -11,6 +11,12 @@ function getPatchHandler(router) {
   );
   return layer.route.stack[0].handle;
 }
+function getPostHandler(router) {
+  const layer = router.stack.find(
+    (l) => l.route && l.route.path === "/" && l.route.methods.post,
+  );
+  return layer.route.stack[0].handle;
+}
 
 function createMockRes() {
   return {
@@ -250,6 +256,102 @@ test("PATCH /api/swaps/:id esegue rollback e release in caso di errore SQL", asy
     await handler(req, res);
 
     assert.equal(res.statusCode, 500);
+    assert.equal(fakeConn.rollback.calledOnce, true);
+    assert.equal(fakeConn.commit.called, false);
+    assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("POST /api/swaps rifiuta la richiesta se mancano campi obbligatori", async () => {
+  const handler = getPostHandler(swapsRouter);
+
+  const req = {
+    body: {
+      proposer_id: 1,
+      offered_product_ids: [],
+    },
+  };
+  const res = createMockRes();
+
+  await handler(req, res);
+
+  assert.ok(res.statusCode >= 400 && res.statusCode < 500);
+});
+
+test("POST /api/swaps blocca la proposta se una carta offerta non appartiene al proponente", async () => {
+  const handler = getPostHandler(swapsRouter);
+
+  const fakeConn = {
+    beginTransaction: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub().resolves([
+      [
+        { id: 11, owner_id: 2, status: "available" }, // appartiene a 2, non a 1
+        { id: 21, owner_id: 2, status: "available" },
+      ],
+    ]),
+  };
+
+  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
+
+  const req = {
+    body: {
+      proposer_id: 1,
+      offered_product_ids: [11],
+      requested_product_ids: [21],
+      cash_adjustment: 0,
+    },
+  };
+  const res = createMockRes();
+
+  try {
+    await handler(req, res);
+
+    assert.ok(res.statusCode >= 400 && res.statusCode < 500);
+    assert.equal(fakeConn.rollback.calledOnce, true);
+    assert.equal(fakeConn.commit.called, false);
+    assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("POST /api/swaps blocca la proposta se una carta coinvolta non e available", async () => {
+  const handler = getPostHandler(swapsRouter);
+
+  const fakeConn = {
+    beginTransaction: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub().resolves([
+      [
+        { id: 11, owner_id: 1, status: "available" },
+        { id: 21, owner_id: 2, status: "pending_swap" }, // non available
+      ],
+    ]),
+  };
+
+  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
+
+  const req = {
+    body: {
+      proposer_id: 1,
+      offered_product_ids: [11],
+      requested_product_ids: [21],
+      cash_adjustment: 0,
+    },
+  };
+  const res = createMockRes();
+
+  try {
+    await handler(req, res);
+
+    assert.ok(res.statusCode >= 400 && res.statusCode < 500);
     assert.equal(fakeConn.rollback.calledOnce, true);
     assert.equal(fakeConn.commit.called, false);
     assert.equal(fakeConn.release.calledOnce, true);

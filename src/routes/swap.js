@@ -1,5 +1,6 @@
 const express = require("express");
 const db = require("../db");
+const { clean } = require("../utils/clean");
 
 const router = express.Router();
 
@@ -66,8 +67,6 @@ router.get("/", async (req, res) => {
 
 // inizio POST /api/swaps - Crea una nuova proposta di scambio
 router.post("/", async (req, res) => {
-  const clean = require("../utils/clean");
-
   const proposerId = Number(req.body.proposer_id);
   const offeredIds = Array.isArray(req.body.offered_product_ids)
     ? req.body.offered_product_ids.map(Number).filter(Boolean)
