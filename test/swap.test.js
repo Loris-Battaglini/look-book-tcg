@@ -359,3 +359,85 @@ test("POST /api/swaps blocca la proposta se una carta coinvolta non e available"
     getConnStub.restore();
   }
 });
+
+test("POST /api/swaps crea la proposta (201) e porta le carte a in_negotiation", async () => {
+  const handler = getPostHandler(swapsRouter);
+
+  const fakeConn = {
+    beginTransaction: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub().callsFake(async (sql) => {
+      const queryText = String(sql);
+
+      if (queryText.includes("FROM users")) {
+        return [[{ id: 1 }]];
+      }
+
+      if (queryText.includes("FROM products")) {
+        return [
+          [
+            { id: 11, owner_id: 1, status: "available" },
+            { id: 21, owner_id: 2, status: "available" },
+          ],
+        ];
+      }
+
+      if (queryText.includes("INSERT INTO swap_orders")) {
+        return [{ insertId: 42 }];
+      }
+
+      if (queryText.includes("INSERT INTO swap_order_products")) {
+        return [{ affectedRows: 1 }];
+      }
+
+      if (queryText.includes("UPDATE products SET status = 'in_negotiation'")) {
+        return [{ affectedRows: 2 }];
+      }
+
+      return [[]];
+    }),
+  };
+
+  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
+
+  const req = {
+    body: {
+      proposer_id: 1,
+      offered_product_ids: [11],
+      requested_product_ids: [21],
+      cash_adjustment: 0,
+      message: "  Offerta per scambio diretto  ",
+    },
+  };
+  const res = createMockRes();
+
+  try {
+    await handler(req, res);
+
+    assert.equal(res.statusCode, 201);
+    assert.equal(res.payload.id, 42);
+    assert.equal(res.payload.status, "pending");
+
+    const negotiationCall = fakeConn.query
+      .getCalls()
+      .find(
+        (call) =>
+          typeof call.args[0] === "string" &&
+          call.args[0].includes(
+            "UPDATE products SET status = 'in_negotiation'",
+          ),
+      );
+
+    assert.ok(
+      negotiationCall,
+      "Dovrebbe aggiornare lo stato delle carte coinvolte a 'in_negotiation'",
+    );
+    assert.equal(fakeConn.commit.calledOnce, true);
+    assert.equal(fakeConn.rollback.called, false);
+    assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
