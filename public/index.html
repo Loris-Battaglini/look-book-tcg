@@ -1,0 +1,1124 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Sandbox locale per testare le API di LookBook TCG."
+    />
+    <title>LookBook TCG | API Sandbox</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #11110f;
+        --surface: #1b1a17;
+        --surface-raised: #22211d;
+        --line: #39362d;
+        --text: #f1eee5;
+        --muted: #aaa597;
+        --gold: #d7a94b;
+        --gold-bright: #f0c66c;
+        --green: #63c99a;
+        --blue: #79b7e8;
+        --red: #ef8175;
+        font-family:
+          Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+          "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        min-width: 320px;
+        min-height: 100vh;
+        margin: 0;
+        background:
+          radial-gradient(ellipse at 86% 0%, #31271966, transparent 34rem),
+          var(--bg);
+      }
+
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+      }
+
+      button {
+        min-height: 40px;
+        padding: 0.6rem 0.9rem;
+        border: 1px solid #7e6332;
+        border-radius: 8px;
+        background: linear-gradient(135deg, #d7a94b, #b88834);
+        color: #17140e;
+        font-weight: 750;
+        cursor: pointer;
+        transition:
+          filter 120ms ease,
+          transform 120ms ease;
+      }
+
+      button:hover {
+        filter: brightness(1.1);
+      }
+
+      button:active {
+        transform: translateY(1px);
+      }
+
+      button.secondary {
+        border-color: var(--line);
+        background: #2a2823;
+        color: var(--text);
+      }
+
+      button.danger {
+        border-color: #74443f;
+        background: #492824;
+        color: #ffd5ce;
+      }
+
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      textarea:focus-visible {
+        outline: 2px solid var(--gold-bright);
+        outline-offset: 2px;
+      }
+
+      .shell {
+        width: min(1180px, calc(100% - 36px));
+        margin: 0 auto;
+      }
+
+      .topbar {
+        border-bottom: 1px solid #ffffff12;
+        background: #11110fdd;
+      }
+
+      .topbar-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 76px;
+        gap: 1rem;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 0.8rem;
+      }
+
+      .brand-mark {
+        display: grid;
+        width: 40px;
+        height: 40px;
+        place-items: center;
+        border: 1px solid #8e6d32;
+        border-radius: 12px;
+        background: #d7a94b18;
+        color: var(--gold-bright);
+        font-family: Georgia, serif;
+        font-size: 1.15rem;
+        font-weight: 700;
+      }
+
+      .brand-name {
+        margin: 0;
+        font-size: 0.94rem;
+        font-weight: 800;
+        letter-spacing: 0.13em;
+      }
+
+      .brand-caption {
+        margin: 0.2rem 0 0;
+        color: var(--muted);
+        font-size: 0.72rem;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+
+      .env-badge,
+      .eyebrow {
+        color: var(--gold-bright);
+        font-size: 0.72rem;
+        font-weight: 750;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+      }
+
+      .env-badge {
+        padding: 0.45rem 0.65rem;
+        border: 1px solid #8e6d324d;
+        border-radius: 999px;
+        background: #d7a94b12;
+      }
+
+      main {
+        padding: 2rem 0 3rem;
+      }
+
+      .intro {
+        margin-bottom: 1.5rem;
+      }
+
+      .intro .eyebrow {
+        margin: 0 0 0.5rem;
+      }
+
+      h1,
+      h2,
+      h3,
+      p {
+        margin-top: 0;
+      }
+
+      h1 {
+        margin-bottom: 0.45rem;
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: clamp(2rem, 5vw, 3rem);
+        font-weight: 500;
+        letter-spacing: -0.035em;
+      }
+
+      .intro-copy {
+        max-width: 680px;
+        margin-bottom: 0;
+        color: var(--muted);
+        line-height: 1.65;
+      }
+
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(340px, 0.9fr);
+        align-items: start;
+        gap: 1rem;
+      }
+
+      .column {
+        display: grid;
+        gap: 1rem;
+      }
+
+      .panel {
+        min-width: 0;
+        padding: 1.15rem;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: linear-gradient(145deg, #1d1c19, #181714);
+        box-shadow: 0 14px 36px #00000020;
+      }
+
+      .panel-heading {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 1rem;
+        margin-bottom: 1rem;
+      }
+
+      .panel-heading h2 {
+        margin: 0;
+        font-size: 1rem;
+        font-weight: 700;
+      }
+
+      .panel-heading p {
+        margin: 0.3rem 0 0;
+        color: var(--muted);
+        font-size: 0.82rem;
+        line-height: 1.45;
+      }
+
+      .button-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.55rem;
+      }
+
+      .button-row button {
+        min-height: 36px;
+        padding: 0.5rem 0.72rem;
+        font-size: 0.82rem;
+      }
+
+      .data-block + .data-block {
+        margin-top: 1.25rem;
+        padding-top: 1.1rem;
+        border-top: 1px solid var(--line);
+      }
+
+      .subheading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.8rem;
+        margin-bottom: 0.65rem;
+      }
+
+      .subheading h3 {
+        margin: 0;
+        color: #e5dfd1;
+        font-size: 0.83rem;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .count {
+        color: var(--muted);
+        font-size: 0.75rem;
+      }
+
+      .user-list,
+      .product-list {
+        display: grid;
+        gap: 0.55rem;
+      }
+
+      .user-row,
+      .product-card {
+        min-width: 0;
+        padding: 0.75rem;
+        border: 1px solid #ffffff0d;
+        border-radius: 9px;
+        background: var(--surface-raised);
+      }
+
+      .user-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.7rem;
+      }
+
+      .user-name {
+        overflow-wrap: anywhere;
+        font-weight: 650;
+      }
+
+      .user-email,
+      .meta-line {
+        margin-top: 0.2rem;
+        color: var(--muted);
+        font-size: 0.78rem;
+        overflow-wrap: anywhere;
+      }
+
+      .id-chip,
+      .badge,
+      .grade-chip {
+        display: inline-flex;
+        align-items: center;
+        width: fit-content;
+        gap: 0.28rem;
+        padding: 0.25rem 0.48rem;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: #11110f;
+        color: #d5cdbb;
+        font-size: 0.7rem;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      .product-topline,
+      .product-bottomline {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+
+      .product-title {
+        margin: 0;
+        overflow-wrap: anywhere;
+        font-size: 0.91rem;
+        font-weight: 700;
+      }
+
+      .product-details {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        margin: 0.65rem 0;
+      }
+
+      .product-bottomline {
+        padding-top: 0.55rem;
+        border-top: 1px solid #ffffff0d;
+      }
+
+      .status-available {
+        border-color: #347654;
+        background: #173a29;
+        color: #8fe0b3;
+      }
+
+      .status-in_negotiation {
+        border-color: #85642b;
+        background: #3b2e18;
+        color: #f4cb70;
+      }
+
+      .status-in_collection {
+        border-color: #3d6787;
+        background: #1b3042;
+        color: #a4d5fb;
+      }
+
+      .status-completed {
+        border-color: #675f50;
+        background: #302d27;
+        color: #d1c7b3;
+      }
+
+      .grade-chip {
+        border-color: #8e6d325c;
+        background: #d7a94b12;
+        color: var(--gold-bright);
+      }
+
+      .empty-state {
+        padding: 0.8rem;
+        border: 1px dashed #514b3d;
+        border-radius: 9px;
+        color: var(--muted);
+        font-size: 0.82rem;
+        text-align: center;
+      }
+
+      form {
+        display: grid;
+        gap: 0.8rem;
+      }
+
+      .field-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.75rem;
+      }
+
+      .field {
+        display: grid;
+        min-width: 0;
+        gap: 0.35rem;
+      }
+
+      .field.full {
+        grid-column: 1 / -1;
+      }
+
+      label {
+        color: #d9d3c7;
+        font-size: 0.78rem;
+        font-weight: 650;
+      }
+
+      .hint {
+        color: var(--muted);
+        font-size: 0.72rem;
+        font-weight: 400;
+      }
+
+      input,
+      select,
+      textarea {
+        width: 100%;
+        min-width: 0;
+        padding: 0.62rem 0.7rem;
+        border: 1px solid #464238;
+        border-radius: 8px;
+        background: #11110f;
+        color: var(--text);
+      }
+
+      input::placeholder,
+      textarea::placeholder {
+        color: #777267;
+      }
+
+      textarea {
+        min-height: 76px;
+        resize: vertical;
+      }
+
+      .form-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.55rem;
+      }
+
+      .stacked-forms {
+        display: grid;
+        gap: 1rem;
+      }
+
+      .inner-form + .inner-form {
+        padding-top: 1rem;
+        border-top: 1px solid var(--line);
+      }
+
+      .inner-form h3 {
+        margin-bottom: 0.8rem;
+        font-size: 0.87rem;
+      }
+
+      .response-panel {
+        margin-top: 1rem;
+      }
+
+      .response-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        margin-bottom: 0.7rem;
+      }
+
+      .response-head h2 {
+        margin: 0;
+        font-size: 0.95rem;
+      }
+
+      .http-status {
+        padding: 0.34rem 0.55rem;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        color: var(--muted);
+        font-size: 0.73rem;
+        font-weight: 750;
+      }
+
+      .http-status.success {
+        border-color: #347654;
+        color: #8fe0b3;
+      }
+
+      .http-status.failure {
+        border-color: #85453d;
+        color: #ff9a8d;
+      }
+
+      pre {
+        max-height: 340px;
+        min-height: 120px;
+        margin: 0;
+        padding: 0.9rem;
+        overflow: auto;
+        border: 1px solid #ffffff0d;
+        border-radius: 9px;
+        background: #10100e;
+        color: #e1d8c6;
+        font:
+          0.78rem/1.6 "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .footnote {
+        margin: 0.7rem 0 0;
+        color: var(--muted);
+        font-size: 0.72rem;
+        line-height: 1.5;
+      }
+
+      @media (max-width: 820px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (max-width: 520px) {
+        .shell {
+          width: min(100% - 22px, 1180px);
+        }
+
+        main {
+          padding-top: 1.35rem;
+        }
+
+        .panel {
+          padding: 0.9rem;
+        }
+
+        .field-grid {
+          grid-template-columns: 1fr;
+        }
+
+        .field.full {
+          grid-column: auto;
+        }
+
+        .env-badge {
+          font-size: 0.62rem;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="shell topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">L</div>
+          <div>
+            <p class="brand-name">LOOKBOOK TCG</p>
+            <p class="brand-caption">Trading card exchange</p>
+          </div>
+        </div>
+        <span class="env-badge">API sandbox</span>
+      </div>
+    </header>
+
+    <main class="shell">
+      <section class="intro">
+        <p class="eyebrow">Area di test</p>
+        <h1>Console di scambio</h1>
+        <p class="intro-copy">
+          Esplora utenti e carte, invia proposte e verifica le risposte delle
+          API. Le richieste vengono inviate al server LookBook della stessa
+          origine.
+        </p>
+      </section>
+
+      <div class="layout">
+        <div class="column">
+          <section class="panel" aria-labelledby="catalog-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="catalog-title">Utenti e carte</h2>
+                <p>Carica dati reali dal database per compilare le richieste.</p>
+              </div>
+              <div class="button-row">
+                <button class="secondary" id="loadUsers" type="button">
+                  GET utenti
+                </button>
+                <button class="secondary" id="loadProducts" type="button">
+                  GET carte
+                </button>
+              </div>
+            </div>
+
+            <div class="data-block">
+              <div class="subheading">
+                <h3>Utenti</h3>
+                <span class="count" id="userCount">0</span>
+              </div>
+              <div class="user-list" id="userList">
+                <div class="empty-state">Carica gli utenti per iniziare.</div>
+              </div>
+            </div>
+
+            <div class="data-block">
+              <div class="subheading">
+                <h3>Carte in vetrina</h3>
+                <span class="count" id="productCount">0</span>
+              </div>
+              <div class="product-list" id="productList">
+                <div class="empty-state">Carica le carte per iniziare.</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="list-swaps-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="list-swaps-title">Elenco scambi</h2>
+                <p>GET /api/swaps con filtri facoltativi.</p>
+              </div>
+            </div>
+            <form id="listSwapsForm">
+              <div class="field-grid">
+                <div class="field">
+                  <label for="filterProductId">ID carta</label>
+                  <input
+                    id="filterProductId"
+                    name="product_id"
+                    type="number"
+                    min="1"
+                    placeholder="Es. 12"
+                  />
+                </div>
+                <div class="field">
+                  <label for="filterDate">Data singola</label>
+                  <input id="filterDate" name="date" type="date" />
+                </div>
+                <div class="field">
+                  <label for="filterFrom">Dal</label>
+                  <input id="filterFrom" name="from" type="date" />
+                </div>
+                <div class="field">
+                  <label for="filterTo">Al</label>
+                  <input id="filterTo" name="to" type="date" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit">Carica scambi</button>
+                <button class="secondary" id="clearFilters" type="button">
+                  Azzera filtri
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+
+        <div class="column">
+          <section class="panel" aria-labelledby="create-swap-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="create-swap-title">Nuova proposta</h2>
+                <p>POST /api/swaps</p>
+              </div>
+            </div>
+            <form id="createSwapForm">
+              <div class="field-grid">
+                <div class="field">
+                  <label for="proposerId">ID proponente</label>
+                  <input
+                    id="proposerId"
+                    name="proposer_id"
+                    type="number"
+                    min="1"
+                    required
+                    placeholder="Es. 1"
+                  />
+                </div>
+                <div class="field">
+                  <label for="cashAdjustment">Conguaglio</label>
+                  <input
+                    id="cashAdjustment"
+                    name="cash_adjustment"
+                    type="number"
+                    step="0.01"
+                    value="0"
+                  />
+                </div>
+                <div class="field full">
+                  <label for="offeredIds">
+                    Carte offerte <span class="hint">(facoltativo)</span>
+                  </label>
+                  <input
+                    id="offeredIds"
+                    name="offered_product_ids"
+                    type="text"
+                    placeholder="ID separati da virgola, es. 3, 5"
+                  />
+                </div>
+                <div class="field full">
+                  <label for="requestedIds">Carte richieste</label>
+                  <input
+                    id="requestedIds"
+                    name="requested_product_ids"
+                    type="text"
+                    required
+                    placeholder="ID separati da virgola, es. 8, 11"
+                  />
+                </div>
+                <div class="field full">
+                  <label for="swapMessage">
+                    Messaggio <span class="hint">(facoltativo)</span>
+                  </label>
+                  <textarea
+                    id="swapMessage"
+                    name="message"
+                    placeholder="Aggiungi un messaggio alla proposta"
+                  ></textarea>
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit">Invia proposta</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="panel" aria-labelledby="manage-swap-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="manage-swap-title">Gestisci uno scambio</h2>
+                <p>Dettaglio, risposta e cancellazione per ID.</p>
+              </div>
+            </div>
+            <div class="stacked-forms">
+              <form class="inner-form" id="swapDetailForm">
+                <h3>Dettaglio · GET /api/swaps/:id</h3>
+                <div class="field">
+                  <label for="detailSwapId">ID scambio</label>
+                  <input
+                    id="detailSwapId"
+                    type="number"
+                    min="1"
+                    required
+                    placeholder="Es. 24"
+                  />
+                </div>
+                <div class="form-actions">
+                  <button class="secondary" type="submit">
+                    Carica dettaglio
+                  </button>
+                </div>
+              </form>
+
+              <form class="inner-form" id="updateSwapForm">
+                <h3>Risposta · PATCH /api/swaps/:id</h3>
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="actionSwapId">ID scambio</label>
+                    <input
+                      id="actionSwapId"
+                      type="number"
+                      min="1"
+                      required
+                      placeholder="Es. 24"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="responderId">ID responder</label>
+                    <input
+                      id="responderId"
+                      type="number"
+                      min="1"
+                      required
+                      placeholder="Imposta un ID errato per testare 403"
+                    />
+                  </div>
+                  <div class="field full">
+                    <label for="swapAction">Esito</label>
+                    <select id="swapAction">
+                      <option value="accepted">Accetta (accepted)</option>
+                      <option value="rejected">Rifiuta (rejected)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <button type="submit">Invia risposta</button>
+                  <button class="danger" id="deleteSwap" type="button">
+                    DELETE ordine
+                  </button>
+                </div>
+                <p class="footnote">
+                  Per verificare il 403, inserisci un responder che non possiede
+                  le carte richieste.
+                </p>
+              </form>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <section class="panel response-panel" aria-labelledby="response-title">
+        <div class="response-head">
+          <h2 id="response-title">Risposta HTTP</h2>
+          <span class="http-status" id="httpStatus" aria-live="polite">
+            In attesa
+          </span>
+        </div>
+        <pre id="responseBody" aria-live="polite">Esegui una richiesta per vedere qui status e JSON.</pre>
+        <p class="footnote">
+          Le operazioni POST, PATCH e DELETE modificano i dati del database.
+        </p>
+      </section>
+    </main>
+
+    <script>
+      const userList = document.getElementById("userList");
+      const productList = document.getElementById("productList");
+      const httpStatus = document.getElementById("httpStatus");
+      const responseBody = document.getElementById("responseBody");
+
+      function showResponse(status, payload, isSuccess) {
+        httpStatus.textContent = status;
+        httpStatus.className = `http-status ${isSuccess ? "success" : "failure"}`;
+        responseBody.textContent =
+          typeof payload === "string"
+            ? payload
+            : JSON.stringify(payload, null, 2) ?? "null";
+      }
+
+      async function requestApi(url, options = {}) {
+        const requestOptions = { method: options.method || "GET" };
+        if (options.body !== undefined) {
+          requestOptions.headers = { "Content-Type": "application/json" };
+          requestOptions.body = JSON.stringify(options.body);
+        }
+
+        try {
+          const response = await fetch(url, requestOptions);
+          const text = await response.text();
+          let payload = text;
+          if (text) {
+            try {
+              payload = JSON.parse(text);
+            } catch {
+              payload = text;
+            }
+          } else {
+            payload = null;
+          }
+
+          showResponse(
+            `HTTP ${response.status} ${response.statusText}`,
+            payload,
+            response.ok,
+          );
+          return { ok: response.ok, payload };
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : "Errore di rete";
+          showResponse("Errore di rete", { error: message }, false);
+          return null;
+        }
+      }
+
+      function makeElement(tag, className, text) {
+        const element = document.createElement(tag);
+        if (className) element.className = className;
+        if (text !== undefined) element.textContent = text;
+        return element;
+      }
+
+      function renderEmpty(container, message) {
+        container.replaceChildren(makeElement("div", "empty-state", message));
+      }
+
+      function renderUsers(users) {
+        document.getElementById("userCount").textContent = String(users.length);
+        if (!users.length) {
+          renderEmpty(userList, "Nessun utente trovato.");
+          return;
+        }
+
+        const rows = users.map((user) => {
+          const row = makeElement("div", "user-row");
+          const details = makeElement("div");
+          details.append(
+            makeElement("div", "user-name", user.username || "Utente"),
+            makeElement("div", "user-email", user.email || ""),
+          );
+          row.append(details, makeElement("span", "id-chip", `#${user.id}`));
+          return row;
+        });
+        userList.replaceChildren(...rows);
+      }
+
+      function renderProducts(products) {
+        document.getElementById("productCount").textContent = String(
+          products.length,
+        );
+        if (!products.length) {
+          renderEmpty(productList, "Nessuna carta disponibile in vetrina.");
+          return;
+        }
+
+        const cards = products.map((product) => {
+          const card = makeElement("article", "product-card");
+          const top = makeElement("div", "product-topline");
+          const title = makeElement(
+            "h4",
+            "product-title",
+            product.title || "Carta senza titolo",
+          );
+          const status = ["available", "in_negotiation", "in_collection", "completed"].includes(
+            product.status,
+          )
+            ? product.status
+            : "";
+          const statusBadge = makeElement(
+            "span",
+            `badge ${status ? `status-${status}` : ""}`,
+            product.status || "stato non disponibile",
+          );
+          top.append(title, statusBadge);
+
+          const details = makeElement("div", "product-details");
+          const grading = [
+            product.grading_company,
+            product.grade !== undefined && product.grade !== null
+              ? `Grade ${product.grade}`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          if (grading) {
+            details.append(makeElement("span", "grade-chip", grading));
+          }
+          if (product.cert_number) {
+            details.append(
+              makeElement("span", "badge", `Cert. ${product.cert_number}`),
+            );
+          }
+          if (product.set_name) {
+            details.append(makeElement("span", "badge", product.set_name));
+          }
+
+          const bottom = makeElement("div", "product-bottomline");
+          bottom.append(
+            makeElement(
+              "span",
+              "meta-line",
+              `ID #${product.id} · ${product.owner_username || `owner ${product.owner_id}`}`,
+            ),
+            makeElement(
+              "span",
+              "meta-line",
+              product.estimated_value !== undefined
+                ? `€ ${product.estimated_value}`
+                : "",
+            ),
+          );
+          card.append(top, details, bottom);
+          return card;
+        });
+        productList.replaceChildren(...cards);
+      }
+
+      function parseProductIds(value) {
+        if (!value.trim()) return [];
+        const values = value
+          .split(/[,\s]+/)
+          .filter(Boolean)
+          .map(Number);
+        if (values.some((id) => !Number.isInteger(id) || id <= 0)) {
+          throw new Error("Inserisci ID prodotto interi e maggiori di zero.");
+        }
+        return [...new Set(values)];
+      }
+
+      function requiredId(value, label) {
+        const id = Number(value);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new Error(`Inserisci un ${label} valido.`);
+        }
+        return id;
+      }
+
+      function showLocalError(error) {
+        const message =
+          error instanceof Error ? error.message : "Dati non validi.";
+        showResponse("Validazione locale", { error: message }, false);
+      }
+
+      document.getElementById("loadUsers").addEventListener("click", async () => {
+        const result = await requestApi("/api/users");
+        if (result?.ok) {
+          renderUsers(Array.isArray(result.payload) ? result.payload : []);
+        }
+      });
+
+      document
+        .getElementById("loadProducts")
+        .addEventListener("click", async () => {
+          const result = await requestApi("/api/products");
+          if (result?.ok) {
+            renderProducts(Array.isArray(result.payload) ? result.payload : []);
+          }
+        });
+
+      document
+        .getElementById("createSwapForm")
+        .addEventListener("submit", async (event) => {
+          event.preventDefault();
+          try {
+            const body = {
+              proposer_id: requiredId(
+                document.getElementById("proposerId").value,
+                "ID proponente",
+              ),
+              offered_product_ids: parseProductIds(
+                document.getElementById("offeredIds").value,
+              ),
+              requested_product_ids: parseProductIds(
+                document.getElementById("requestedIds").value,
+              ),
+              cash_adjustment:
+                Number(document.getElementById("cashAdjustment").value) || 0,
+              message: document.getElementById("swapMessage").value,
+            };
+            await requestApi("/api/swaps", { method: "POST", body });
+          } catch (error) {
+            showLocalError(error);
+          }
+        });
+
+      document
+        .getElementById("listSwapsForm")
+        .addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const params = new URLSearchParams();
+          for (const id of ["filterProductId", "filterDate", "filterFrom", "filterTo"]) {
+            const input = document.getElementById(id);
+            if (input.value) params.set(input.name, input.value);
+          }
+          const query = params.toString();
+          await requestApi(`/api/swaps${query ? `?${query}` : ""}`);
+        });
+
+      document
+        .getElementById("clearFilters")
+        .addEventListener("click", () => {
+          document.getElementById("listSwapsForm").reset();
+        });
+
+      document
+        .getElementById("swapDetailForm")
+        .addEventListener("submit", async (event) => {
+          event.preventDefault();
+          try {
+            const id = requiredId(
+              document.getElementById("detailSwapId").value,
+              "ID scambio",
+            );
+            await requestApi(`/api/swaps/${id}`);
+          } catch (error) {
+            showLocalError(error);
+          }
+        });
+
+      document
+        .getElementById("updateSwapForm")
+        .addEventListener("submit", async (event) => {
+          event.preventDefault();
+          try {
+            const id = requiredId(
+              document.getElementById("actionSwapId").value,
+              "ID scambio",
+            );
+            const responderId = requiredId(
+              document.getElementById("responderId").value,
+              "ID responder",
+            );
+            const selection = document.getElementById("swapAction").value;
+            await requestApi(`/api/swaps/${id}`, {
+              method: "PATCH",
+              body: {
+                responder_id: responderId,
+                action: selection === "accepted" ? "accept" : "reject",
+              },
+            });
+          } catch (error) {
+            showLocalError(error);
+          }
+        });
+
+      document.getElementById("deleteSwap").addEventListener("click", async () => {
+        try {
+          const id = requiredId(
+            document.getElementById("actionSwapId").value,
+            "ID scambio",
+          );
+          if (!window.confirm(`Eliminare la proposta di scambio #${id}?`)) {
+            return;
+          }
+          await requestApi(`/api/swaps/${id}`, { method: "DELETE" });
+        } catch (error) {
+          showLocalError(error);
+        }
+      });
+    </script>
+  </body>
+</html>
