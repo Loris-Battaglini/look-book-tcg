@@ -202,3 +202,58 @@ test("PATCH /api/swaps/:id rifiuta la proposta e riporta ad available le carte s
     getConnStub.restore();
   }
 });
+
+test("PATCH /api/swaps/:id esegue rollback e release in caso di errore SQL", async () => {
+  const handler = getPatchHandler(swapsRouter);
+
+  const fakeConn = {
+    beginTransaction: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub().callsFake(async (sql) => {
+      const queryText = String(sql);
+
+      if (
+        queryText.includes("FROM swap_orders") &&
+        !queryText.includes("JOIN swap_orders") &&
+        !queryText.includes("UPDATE swap_orders")
+      ) {
+        return [[{ id: 10, proposer_id: 1, status: "pending" }]];
+      }
+
+      if (
+        queryText.includes("FROM swap_order_products") &&
+        !queryText.includes("COUNT(*)")
+      ) {
+        return [
+          [
+            { product_id: 11, side: "offered", owner_id: 1 },
+            { product_id: 21, side: "requested", owner_id: 2 },
+          ],
+        ];
+      }
+
+      throw new Error("Errore simulato durante query SQL");
+    }),
+  };
+
+  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
+
+  const req = {
+    params: { id: "10" },
+    body: { responder_id: 2, action: "accept" },
+  };
+  const res = createMockRes();
+
+  try {
+    await handler(req, res);
+
+    assert.equal(res.statusCode, 500);
+    assert.equal(fakeConn.rollback.calledOnce, true);
+    assert.equal(fakeConn.commit.called, false);
+    assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
