@@ -483,3 +483,56 @@ test("PATCH /api/swaps/:id rifiuta la modifica se ordine non e in stato pending"
     getConnStub.restore();
   }
 });
+
+test("POST /api/swaps esegue rollback e release in caso di errore SQL", async () => {
+  const handler = getPostHandler(swapsRouter);
+
+  const fakeConn = {
+    beginTransaction: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub().callsFake(async (sql) => {
+      const queryText = String(sql);
+
+      if (queryText.includes("FROM users")) {
+        return [[{ id: 1 }]];
+      }
+
+      if (queryText.includes("FROM products")) {
+        return [
+          [
+            { id: 11, owner_id: 1, status: "available" },
+            { id: 21, owner_id: 2, status: "available" },
+          ],
+        ];
+      }
+
+      throw new Error("Errore SQL simulato in POST /api/swaps");
+    }),
+  };
+
+  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
+
+  const req = {
+    body: {
+      proposer_id: 1,
+      offered_product_ids: [11],
+      requested_product_ids: [21],
+      cash_adjustment: 0,
+      message: "Offerta di scambio",
+    },
+  };
+  const res = createMockRes();
+
+  try {
+    await handler(req, res);
+
+    assert.equal(res.statusCode, 500);
+    assert.equal(fakeConn.rollback.calledOnce, true);
+    assert.equal(fakeConn.commit.called, false);
+    assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
