@@ -12,7 +12,6 @@ router.get("/", async (req, res) => {
         so.proposer_id,
         u.username AS proposer_username,
         so.cash_adjustment,
-        so.message,
         so.status,
         so.created_at
       FROM swap_orders so
@@ -152,9 +151,9 @@ router.post("/", async (req, res) => {
 
     // 4. Inserisce la testata in swap_orders
     const [orderResult] = await connection.query(
-      `INSERT INTO swap_orders (proposer_id, cash_adjustment, message, status)
-       VALUES (?, ?, ?, 'pending')`,
-      [proposerId, cashAdjustment, message],
+      `INSERT INTO swap_orders (proposer_id, cash_adjustment, status)
+       VALUES (?, ?, 'pending')`,
+      [proposerId, cashAdjustment],
     );
     const swapOrderId = orderResult.insertId;
 

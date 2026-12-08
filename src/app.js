@@ -30,6 +30,12 @@ app.use("/api/users", usersRouter);
 const productsRouter = require("./routes/products");
 app.use("/api/products", productsRouter);
 
+const swapsRouter = require("./routes/swap");
+app.use("/api/swap", swapsRouter);
+
+const overviewRouter = require("./routes/overview");
+app.use("/api/overview", overviewRouter);
+
 app.listen(PORT, () => {
   console.log(`Server avviato su http://localhost:${PORT}`);
 });
