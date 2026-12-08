@@ -188,7 +188,6 @@ router.post("/", async (req, res) => {
       offered_product_ids: offeredIds,
       requested_product_ids: requestedIds,
       cash_adjustment: cashAdjustment,
-      message,
       status: "pending",
     });
   } catch (err) {

@@ -1,0 +1,126 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const sinon = require("sinon");
+
+const db = require("../src/db");
+const swapsRouter = require("../src/routes/swap");
+
+function getPatchHandler(router) {
+  const layer = router.stack.find(
+    (l) => l.route && l.route.path === "/:id" && l.route.methods.patch,
+  );
+  return layer.route.stack[0].handle;
+}
+
+function createMockRes() {
+  return {
+    statusCode: 200,
+    payload: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(data) {
+      this.payload = data;
+      return this;
+    },
+  };
+}
+
+test("PATCH /api/swaps/:id restituisce 403 se responder_id e il proponente", async () => {
+  const handler = getPatchHandler(swapsRouter);
+
+  const fakeConn = {
+    beginTransaction: sinon.stub().resolves(),
+    query: sinon.stub(),
+    rollback: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    release: sinon.stub(),
+  };
+
+  fakeConn.query
+    .onFirstCall()
+    .resolves([[{ id: 10, proposer_id: 1, status: "pending" }]])
+    .onSecondCall()
+    .resolves([[{ product_id: 20, side: "requested", owner_id: 2 }]]);
+
+  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
+
+  const req = {
+    params: { id: "10" },
+    body: { responder_id: 1, action: "accept" },
+  };
+  const res = createMockRes();
+
+  try {
+    await handler(req, res);
+
+    assert.equal(res.statusCode, 403);
+    assert.equal(
+      res.payload.error,
+      "Non sei autorizzato a gestire questa proposta di scambio",
+    );
+    assert.equal(fakeConn.rollback.calledOnce, true);
+    assert.equal(fakeConn.commit.called, false);
+    assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("PATCH /api/swaps/:id accetta la proposta e aggiorna proprieta e stati", async () => {
+  const handler = getPatchHandler(swapsRouter);
+
+  const fakeConn = {
+    beginTransaction: sinon.stub().resolves(),
+    query: sinon.stub(),
+    rollback: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    release: sinon.stub(),
+  };
+
+  fakeConn.query
+    // 1. ordine pending: proposer_id = 1
+    .onFirstCall()
+    .resolves([[{ id: 10, proposer_id: 1, status: "pending" }]])
+    // 2. carte coinvolte: offered=11 (utente 1), requested=21 (utente 2)
+    .onSecondCall()
+    .resolves([
+      [
+        { product_id: 11, side: "offered", owner_id: 1 },
+        { product_id: 21, side: "requested", owner_id: 2 },
+      ],
+    ])
+    // 3. UPDATE swap_orders SET status = 'accepted'
+    .onThirdCall()
+    .resolves([{ affectedRows: 1 }])
+    // 4. UPDATE products offered -> responderId (2)
+    .onCall(3)
+    .resolves([{ affectedRows: 1 }])
+    // 5. UPDATE products requested -> proposer_id (1)
+    .onCall(4)
+    .resolves([{ affectedRows: 1 }])
+    // 6. SELECT conflictingSwaps
+    .onCall(5)
+    .resolves([[]]);
+
+  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
+
+  const req = {
+    params: { id: "10" },
+    body: { responder_id: 2, action: "accept" },
+  };
+  const res = createMockRes();
+
+  try {
+    await handler(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.payload.status, "accepted");
+    assert.equal(fakeConn.commit.calledOnce, true);
+    assert.equal(fakeConn.rollback.called, false);
+    assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
