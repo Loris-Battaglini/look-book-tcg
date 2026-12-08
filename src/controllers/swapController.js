@@ -94,8 +94,6 @@ async function getSwaps(req, res) {
         params.push(`${toStr} 00:00:00`);
       }
     }
-    // ... resto uguale
-
     const whereClause =
       conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
@@ -104,8 +102,10 @@ async function getSwaps(req, res) {
       SELECT
         so.id,
         so.proposer_id,
+        so.receiver_id,
         u.username AS proposer_username,
         so.cash_adjustment,
+        so.message,
         so.status,
         so.created_at
       FROM swap_orders so
@@ -220,6 +220,70 @@ async function deleteSwap(req, res) {
 
 module.exports = {
   getSwaps,
+  getSwapById,
   deleteSwap,
   restoreProductsIfUnused,
 };
+// GET /api/swaps/:id - Dettaglio singolo ordine di scambio
+async function getSwapById(req, res) {
+  if (!isValidPositiveInt(req.params.id)) {
+    return res.status(400).json({ error: "ID scambio non valido" });
+  }
+
+  const swapId = Number(req.params.id);
+
+  try {
+    const [orders] = await db.query(
+      `
+      SELECT
+        so.id,
+        so.proposer_id,
+        so.receiver_id,
+        u.username AS proposer_username,
+        so.cash_adjustment,
+        so.message,
+        so.status,
+        so.created_at
+      FROM swap_orders so
+      JOIN users u ON u.id = so.proposer_id
+      WHERE so.id = ?
+      `,
+      [swapId],
+    );
+
+    if (orders.length === 0) {
+      return res.status(404).json({ error: "Proposta di scambio non trovata" });
+    }
+
+    const [items] = await db.query(
+      `
+      SELECT
+        sop.swap_order_id,
+        sop.side,
+        p.id AS product_id,
+        p.title,
+        p.grading_company,
+        p.grade,
+        p.cert_number,
+        p.estimated_value,
+        p.owner_id
+      FROM swap_order_products sop
+      JOIN products p ON p.id = sop.product_id
+      WHERE sop.swap_order_id = ?
+      `,
+      [swapId],
+    );
+
+    const order = orders[0];
+    return res.status(200).json({
+      ...order,
+      offered_products: items.filter((item) => item.side === "offered"),
+      requested_products: items.filter((item) => item.side === "requested"),
+    });
+  } catch (err) {
+    console.error("Errore GET /api/swaps/:id:", err);
+    return res
+      .status(500)
+      .json({ error: "Errore nel recupero del dettaglio dello scambio" });
+  }
+}

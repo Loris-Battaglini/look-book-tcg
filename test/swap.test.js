@@ -40,6 +40,13 @@ function getGetHandler(router) {
   return layer.route.stack[0].handle;
 }
 
+function getByIdHandler(router) {
+  const layer = router.stack.find(
+    (l) => l.route && l.route.path === "/:id" && l.route.methods.get,
+  );
+  return layer.route.stack[0].handle;
+}
+
 function getDeleteHandler(router) {
   const layer = router.stack.find(
     (l) => l.route && l.route.path === "/:id" && l.route.methods.delete,
@@ -443,6 +450,22 @@ test("POST /api/swaps crea la proposta (201) e porta le carte a in_negotiation",
     assert.equal(res.statusCode, 201);
     assert.equal(res.payload.id, 42);
     assert.equal(res.payload.status, "pending");
+    assert.equal(res.payload.receiver_id, 2);
+    assert.equal(res.payload.message, "Offerta per scambio diretto");
+
+    const insertOrderCall = fakeConn.query
+      .getCalls()
+      .find((call) =>
+        String(call.args[0]).includes("INSERT INTO swap_orders"),
+      );
+    assert.match(insertOrderCall.args[0], /receiver_id/);
+    assert.match(insertOrderCall.args[0], /message/);
+    assert.deepEqual(insertOrderCall.args[1], [
+      1,
+      2,
+      0,
+      "Offerta per scambio diretto",
+    ]);
 
     const negotiationCall = fakeConn.query
       .getCalls()
@@ -822,7 +845,7 @@ test("POST /api/swaps restituisce 404 se una carta selezionata non esiste", asyn
 
     assert.equal(res.statusCode, 404);
     assert.deepEqual(res.payload, {
-      error: "Una o più carte selezionate non esistono",
+      error: "Uno o più prodotti selezionati non esistono",
     });
     assert.equal(fakeConn.rollback.calledOnce, true);
     assert.equal(fakeConn.commit.called, false);
@@ -1324,5 +1347,118 @@ test("DELETE /api/swaps/:id esegue rollback e release in caso di errore SQL", as
     assert.strictEqual(conn.release.callCount, 1);
   } finally {
     getConnStub.restore();
+  }
+});
+
+// --- Test aggiuntivi: GET /api/swaps/:id ---
+
+test("GET /api/swaps/:id restituisce 400 se id non e valido", async () => {
+  const handler = getByIdHandler(swapsRouter);
+  const req = { params: { id: "abc" } };
+  const res = createMockRes();
+  const queryStub = sinon.stub(db, "query");
+
+  try {
+    await handler(req, res);
+
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(queryStub.callCount, 0);
+  } finally {
+    queryStub.restore();
+  }
+});
+
+test("GET /api/swaps/:id restituisce 404 se l'ordine non esiste", async () => {
+  const handler = getByIdHandler(swapsRouter);
+  const req = { params: { id: "999" } };
+  const res = createMockRes();
+  const queryStub = sinon.stub(db, "query").resolves([[]]);
+
+  try {
+    await handler(req, res);
+
+    assert.strictEqual(res.statusCode, 404);
+    assert.strictEqual(queryStub.callCount, 1);
+    assert.deepStrictEqual(queryStub.firstCall.args[1], [999]);
+  } finally {
+    queryStub.restore();
+  }
+});
+
+test("GET /api/swaps/:id restituisce il dettaglio con offered_products e requested_products", async () => {
+  const handler = getByIdHandler(swapsRouter);
+  const req = { params: { id: "12" } };
+  const res = createMockRes();
+
+  const queryStub = sinon
+    .stub(db, "query")
+    .onFirstCall()
+    .resolves([
+      [
+        {
+          id: 12,
+          proposer_id: 2,
+          proposer_username: "elena",
+          cash_adjustment: 0,
+          status: "pending",
+          created_at: "2026-12-08 14:00:00",
+        },
+      ],
+    ])
+    .onSecondCall()
+    .resolves([
+      [
+        {
+          swap_order_id: 12,
+          side: "offered",
+          product_id: 3,
+          title: "Giacca Vintage",
+          grading_company: null,
+          grade: null,
+          cert_number: null,
+          estimated_value: 45,
+          owner_id: 2,
+        },
+        {
+          swap_order_id: 12,
+          side: "requested",
+          product_id: 8,
+          title: "Borsa Pelle",
+          grading_company: null,
+          grade: null,
+          cert_number: null,
+          estimated_value: 50,
+          owner_id: 5,
+        },
+      ],
+    ]);
+
+  try {
+    await handler(req, res);
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.payload.id, 12);
+    assert.strictEqual(res.payload.offered_products.length, 1);
+    assert.strictEqual(res.payload.offered_products[0].product_id, 3);
+    assert.strictEqual(res.payload.requested_products.length, 1);
+    assert.strictEqual(res.payload.requested_products[0].product_id, 8);
+  } finally {
+    queryStub.restore();
+  }
+});
+
+test("GET /api/swaps/:id restituisce 500 se db.query lancia un errore", async () => {
+  const handler = getByIdHandler(swapsRouter);
+  const req = { params: { id: "12" } };
+  const res = createMockRes();
+  const queryStub = sinon.stub(db, "query").rejects(new Error("DB error"));
+
+  try {
+    await handler(req, res);
+
+    assert.strictEqual(res.statusCode, 500);
+    assert.strictEqual(queryStub.callCount, 1);
+  } finally {
+    queryStub.restore();
   }
 });

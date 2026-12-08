@@ -2,7 +2,7 @@ const express = require("express");
 const db = require("../db");
 
 const router = express.Router();
-const clean = require("../utils/clean");
+const { clean } = require("../utils/clean");
 
 // GET /api/users - Lista utenti
 router.get("/", async (req, res) => {

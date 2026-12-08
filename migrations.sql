@@ -30,7 +30,33 @@ CREATE TABLE products (
   CONSTRAINT uq_slab_cert UNIQUE (grading_company, cert_number)
 );
 
--- 3. Segnalazioni / tentativi su cert_number già registrati (anti-fake)
+-- 3. Scambi (multi-carta + conguaglio in denaro)
+CREATE TABLE swap_orders (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  proposer_id INT NOT NULL,
+  receiver_id INT NOT NULL,
+  cash_adjustment DECIMAL(10,2) DEFAULT 0.00,
+  status ENUM('pending', 'accepted', 'rejected', 'cancelled') DEFAULT 'pending',
+  message TEXT,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_swap_proposer FOREIGN KEY (proposer_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_swap_receiver FOREIGN KEY (receiver_id) REFERENCES users(id) ON DELETE CASCADE,
+  INDEX idx_swap_orders_created_at (created_at),
+  INDEX idx_swap_orders_status (status)
+);
+
+-- 4. Carte coinvolte in uno scambio ('offered' = offerte da chi propone, 'requested' = richieste al ricevente)
+CREATE TABLE swap_order_products (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  swap_order_id INT NOT NULL,
+  product_id INT NOT NULL,
+  side ENUM('offered', 'requested') NOT NULL,
+  CONSTRAINT fk_sop_order FOREIGN KEY (swap_order_id) REFERENCES swap_orders(id) ON DELETE CASCADE,
+  CONSTRAINT fk_sop_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+  UNIQUE INDEX idx_swap_order_products_order_product (swap_order_id, product_id)
+);
+
 CREATE TABLE slab_reports (
   id INT AUTO_INCREMENT PRIMARY KEY,
   reporter_user_id INT NOT NULL,
@@ -43,29 +69,4 @@ CREATE TABLE slab_reports (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_reports_user FOREIGN KEY (reporter_user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_reports_product FOREIGN KEY (existing_product_id) REFERENCES products(id) ON DELETE CASCADE
-);
-
--- 4. Scambi (multi-carta + conguaglio in denaro)
-CREATE TABLE swap_orders (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  proposer_id INT NOT NULL,
-  receiver_id INT NOT NULL,
-  cash_adjustment DECIMAL(10,2) DEFAULT 0.00,
-  status ENUM('pending', 'accepted', 'rejected', 'cancelled') DEFAULT 'pending',
-  notes TEXT,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  CONSTRAINT fk_swap_proposer FOREIGN KEY (proposer_id) REFERENCES users(id) ON DELETE CASCADE,
-  CONSTRAINT fk_swap_receiver FOREIGN KEY (receiver_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
--- 5. Carte coinvolte in uno scambio ('offered' = offerte da chi propone, 'requested' = richieste al ricevente)
-CREATE TABLE swap_order_products (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  swap_order_id INT NOT NULL,
-  product_id INT NOT NULL,
-  side ENUM('offered', 'requested') NOT NULL,
-  CONSTRAINT fk_sop_order FOREIGN KEY (swap_order_id) REFERENCES swap_orders(id) ON DELETE CASCADE,
-  CONSTRAINT fk_sop_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
-  CONSTRAINT uq_swap_product UNIQUE (swap_order_id, product_id)
 );

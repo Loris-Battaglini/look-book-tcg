@@ -1,75 +1,19 @@
 const express = require("express");
 const db = require("../db");
 const { clean } = require("../utils/clean");
-const { getSwaps, deleteSwap } = require("../controllers/swapController");
+const {
+  getSwaps,
+  getSwapById,
+  deleteSwap,
+} = require("../controllers/swapController");
 
 const router = express.Router();
 
 router.get("/", getSwaps);
+router.get("/:id", getSwapById);
 router.delete("/:id", deleteSwap);
 
-// inizio GET /api/swaps - Lista proposte di scambio con carte offerte e richieste
-router.get("/", async (req, res) => {
-  try {
-    const [orders] = await db.query(`
-      SELECT
-        so.id,
-        so.proposer_id,
-        u.username AS proposer_username,
-        so.cash_adjustment,
-        so.status,
-        so.created_at
-      FROM swap_orders so
-      JOIN users u ON u.id = so.proposer_id
-      ORDER BY so.created_at DESC
-    `);
-
-    if (orders.length === 0) {
-      return res.json([]);
-    }
-
-    const orderIds = orders.map((o) => o.id);
-    const placeholders = orderIds.map(() => "?").join(", ");
-
-    const [items] = await db.query(
-      `
-      SELECT
-        sop.swap_order_id,
-        sop.side,
-        p.id AS product_id,
-        p.title,
-        p.grading_company,
-        p.grade,
-        p.cert_number,
-        p.estimated_value,
-        p.owner_id
-      FROM swap_order_products sop
-      JOIN products p ON p.id = sop.product_id
-      WHERE sop.swap_order_id IN (${placeholders})
-      `,
-      orderIds,
-    );
-
-    const grouped = orders.map((order) => ({
-      ...order,
-      offered_products: items.filter(
-        (item) => item.swap_order_id === order.id && item.side === "offered",
-      ),
-      requested_products: items.filter(
-        (item) => item.swap_order_id === order.id && item.side === "requested",
-      ),
-    }));
-
-    res.json(grouped);
-  } catch (err) {
-    console.error("Errore GET /api/swaps:", err);
-    res.status(500).json({ error: "Errore nel recupero degli scambi" });
-  }
-});
-
-// fine get
-
-// inizio POST /api/swaps - Crea una nuova proposta di scambio
+// POST /api/swaps - Crea una nuova proposta di scambio
 router.post("/", async (req, res) => {
   const proposerId = Number(req.body.proposer_id);
   const offeredIds = Array.isArray(req.body.offered_product_ids)
@@ -111,7 +55,7 @@ router.post("/", async (req, res) => {
       return res.status(404).json({ error: "Utente proponente non trovato" });
     }
 
-    // 2. Controlla che tutte le carte esistano
+    // 2. Controlla che tutti i prodotti esistano
     const placeholders = allProductIds.map(() => "?").join(", ");
     const [products] = await connection.query(
       `SELECT id, owner_id, status FROM products WHERE id IN (${placeholders})`,
@@ -122,22 +66,22 @@ router.post("/", async (req, res) => {
       await connection.rollback();
       return res
         .status(404)
-        .json({ error: "Una o più carte selezionate non esistono" });
+        .json({ error: "Uno o più prodotti selezionati non esistono" });
     }
 
-    // 3. Controlla stato e proprietà di ogni carta coinvolta
+    // 3. Controlla stato e proprietà di ogni prodotto coinvolto
     for (const product of products) {
       if (product.status !== "available") {
         await connection.rollback();
         return res.status(409).json({
-          error: `La carta #${product.id} non è disponibile (stato attuale: ${product.status})`,
+          error: `Il prodotto #${product.id} non è disponibile (stato attuale: ${product.status})`,
         });
       }
 
       if (offeredIds.includes(product.id) && product.owner_id !== proposerId) {
         await connection.rollback();
         return res.status(403).json({
-          error: `Non puoi offrire la carta #${product.id} perché non è tua`,
+          error: `Non puoi offrire il prodotto #${product.id} perché non è tuo`,
         });
       }
 
@@ -147,20 +91,33 @@ router.post("/", async (req, res) => {
       ) {
         await connection.rollback();
         return res.status(400).json({
-          error: `Non puoi richiedere la tua stessa carta #${product.id}`,
+          error: `Non puoi richiedere il tuo stesso prodotto #${product.id}`,
         });
       }
     }
 
+    const requestedProducts = products.filter((product) =>
+      requestedIds.includes(product.id),
+    );
+    const receiverId = requestedProducts[0].owner_id;
+
+    if (requestedProducts.some((product) => product.owner_id !== receiverId)) {
+      await connection.rollback();
+      return res.status(400).json({
+        error: "Tutti i prodotti richiesti devono appartenere allo stesso utente",
+      });
+    }
+
     // 4. Inserisce la testata in swap_orders
     const [orderResult] = await connection.query(
-      `INSERT INTO swap_orders (proposer_id, cash_adjustment, status)
-       VALUES (?, ?, 'pending')`,
-      [proposerId, cashAdjustment],
+      `INSERT INTO swap_orders
+        (proposer_id, receiver_id, cash_adjustment, status, message)
+       VALUES (?, ?, ?, 'pending', ?)`,
+      [proposerId, receiverId, cashAdjustment, message],
     );
     const swapOrderId = orderResult.insertId;
 
-    // 5. Inserisce le carte in swap_order_products ('offered' e 'requested')
+    // 5. Collega i prodotti offerti e richiesti allo scambio
     for (const productId of offeredIds) {
       await connection.query(
         `INSERT INTO swap_order_products (swap_order_id, product_id, side)
@@ -177,7 +134,7 @@ router.post("/", async (req, res) => {
       );
     }
 
-    // 6. Aggiorna le carte coinvolte a 'in_negotiation'
+    // 6. Aggiorna i prodotti coinvolti a 'in_negotiation'
     await connection.query(
       `UPDATE products SET status = 'in_negotiation' WHERE id IN (${placeholders})`,
       allProductIds,
@@ -188,9 +145,11 @@ router.post("/", async (req, res) => {
     res.status(201).json({
       id: swapOrderId,
       proposer_id: proposerId,
+      receiver_id: receiverId,
       offered_product_ids: offeredIds,
       requested_product_ids: requestedIds,
       cash_adjustment: cashAdjustment,
+      message,
       status: "pending",
     });
   } catch (err) {

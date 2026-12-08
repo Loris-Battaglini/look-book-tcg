@@ -31,6 +31,7 @@ const productsRouter = require("./routes/products");
 app.use("/api/products", productsRouter);
 
 const swapsRouter = require("./routes/swap");
+app.use("/api/swaps", swapsRouter);
 app.use("/api/swap", swapsRouter);
 
 const overviewRouter = require("./routes/overview");
