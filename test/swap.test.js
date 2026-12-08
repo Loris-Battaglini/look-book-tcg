@@ -40,6 +40,23 @@ function getGetHandler(router) {
   return layer.route.stack[0].handle;
 }
 
+function getDeleteHandler(router) {
+  const layer = router.stack.find(
+    (l) => l.route && l.route.path === "/:id" && l.route.methods.delete,
+  );
+  return layer.route.stack[0].handle;
+}
+
+function createMockConn() {
+  return {
+    beginTransaction: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub(),
+  };
+}
+
 test("PATCH /api/swaps/:id restituisce 403 se responder_id e il proponente", async () => {
   const handler = getPatchHandler(swapsRouter);
 
@@ -1082,6 +1099,229 @@ test("PATCH /api/swaps/:id accept non riporta ad available una carta esterna anc
     assert.equal(fakeConn.commit.calledOnce, true);
     assert.equal(fakeConn.rollback.called, false);
     assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+// --- Test aggiuntivi: Filtri GET /api/swaps e DELETE /api/swaps/:id ---
+
+test("GET /api/swaps applica i filtri product_id e date con prepared statement", async () => {
+  const handler = getGetHandler(swapsRouter);
+  const req = {
+    query: {
+      product_id: "7",
+      date: "2026-12-08",
+    },
+  };
+  const res = createMockRes();
+
+  const queryStub = sinon
+    .stub(db, "query")
+    .onFirstCall()
+    .resolves([
+      [
+        {
+          id: 10,
+          proposer_id: 1,
+          proposer_username: "marco",
+          cash_adjustment: 0,
+          status: "pending",
+          created_at: "2026-12-08 10:15:00",
+        },
+      ],
+    ])
+    .onSecondCall()
+    .resolves([
+      [
+        {
+          swap_order_id: 10,
+          side: "offered",
+          product_id: 7,
+          title: "Card A",
+          grading_company: "PSA",
+          grade: "10",
+          cert_number: "123",
+          estimated_value: 50,
+          owner_id: 1,
+        },
+      ],
+    ]);
+
+  try {
+    await handler(req, res);
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(queryStub.callCount, 2);
+
+    const [firstSql, firstParams] = queryStub.firstCall.args;
+    assert.match(firstSql, /sop_filter\.product_id = \?/);
+    assert.match(
+      firstSql,
+      /so\.created_at >= \? AND so\.created_at < DATE_ADD\(\?, INTERVAL 1 DAY\)/,
+    );
+    assert.deepStrictEqual(firstParams, [
+      7,
+      "2026-12-08 00:00:00",
+      "2026-12-08 00:00:00",
+    ]);
+
+    assert.strictEqual(res.payload.length, 1);
+    assert.strictEqual(res.payload[0].id, 10);
+    assert.strictEqual(res.payload[0].offered_products.length, 1);
+    assert.deepStrictEqual(res.payload[0].requested_products, []);
+  } finally {
+    queryStub.restore();
+  }
+});
+
+test("GET /api/swaps restituisce 400 se product_id o date non sono validi", async () => {
+  const handler = getGetHandler(swapsRouter);
+  const queryStub = sinon.stub(db, "query");
+
+  try {
+    const resBadProduct = createMockRes();
+    await handler({ query: { product_id: "abc" } }, resBadProduct);
+    assert.strictEqual(resBadProduct.statusCode, 400);
+
+    const resBadDate = createMockRes();
+    await handler({ query: { date: "08-12-2026" } }, resBadDate);
+    assert.strictEqual(resBadDate.statusCode, 400);
+
+    const resBadRange = createMockRes();
+    await handler(
+      { query: { from: "2026/12/01", to: "2026-12-08" } },
+      resBadRange,
+    );
+    assert.strictEqual(resBadRange.statusCode, 400);
+
+    assert.strictEqual(queryStub.callCount, 0);
+  } finally {
+    queryStub.restore();
+  }
+});
+
+test("GET /api/swaps supporta l'intervallo from e to", async () => {
+  const handler = getGetHandler(swapsRouter);
+  const req = {
+    query: {
+      from: "2026-12-01",
+      to: "2026-12-08",
+    },
+  };
+  const res = createMockRes();
+
+  const queryStub = sinon.stub(db, "query").resolves([[]]);
+
+  try {
+    await handler(req, res);
+
+    assert.strictEqual(res.statusCode, 200);
+    const [sql, params] = queryStub.firstCall.args;
+    assert.match(sql, /so\.created_at >= \?/);
+    assert.match(sql, /so\.created_at < DATE_ADD\(\?, INTERVAL 1 DAY\)/);
+    assert.deepStrictEqual(params, [
+      "2026-12-01 00:00:00",
+      "2026-12-08 00:00:00",
+    ]);
+    assert.deepStrictEqual(res.payload, []);
+  } finally {
+    queryStub.restore();
+  }
+});
+
+test("DELETE /api/swaps/:id restituisce 400 se id non e valido", async () => {
+  const handler = getDeleteHandler(swapsRouter);
+  const req = { params: { id: "non-numerico" } };
+  const res = createMockRes();
+  const getConnStub = sinon.stub(db, "getConnection");
+
+  try {
+    await handler(req, res);
+
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(getConnStub.callCount, 0);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("DELETE /api/swaps/:id restituisce 404 ed esegue rollback se l'ordine non esiste", async () => {
+  const handler = getDeleteHandler(swapsRouter);
+  const req = { params: { id: "999" } };
+  const res = createMockRes();
+  const conn = createMockConn();
+
+  conn.query.onFirstCall().resolves([[]]);
+  const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
+
+  try {
+    await handler(req, res);
+
+    assert.strictEqual(res.statusCode, 404);
+    assert.strictEqual(conn.beginTransaction.callCount, 1);
+    assert.strictEqual(conn.rollback.callCount, 1);
+    assert.strictEqual(conn.commit.callCount, 0);
+    assert.strictEqual(conn.release.callCount, 1);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("DELETE /api/swaps/:id elimina un ordine pending e riporta ad available le carte libere", async () => {
+  const handler = getDeleteHandler(swapsRouter);
+  const req = { params: { id: "5" } };
+  const res = createMockRes();
+  const conn = createMockConn();
+
+  conn.query.onCall(0).resolves([[{ id: 5, status: "pending" }]]);
+  conn.query.onCall(1).resolves([[{ product_id: 11 }, { product_id: 22 }]]);
+  conn.query.onCall(2).resolves([{ affectedRows: 2 }]);
+  conn.query.onCall(3).resolves([{ affectedRows: 1 }]);
+  conn.query.onCall(4).resolves([[{ total: 0 }]]);
+  conn.query.onCall(5).resolves([{ affectedRows: 1 }]);
+  conn.query.onCall(6).resolves([[{ total: 1 }]]);
+
+  const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
+
+  try {
+    await handler(req, res);
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(conn.beginTransaction.callCount, 1);
+    assert.strictEqual(conn.commit.callCount, 1);
+    assert.strictEqual(conn.rollback.callCount, 0);
+    assert.strictEqual(conn.release.callCount, 1);
+
+    const updateCalls = conn.query
+      .getCalls()
+      .filter((c) =>
+        /UPDATE products SET status = 'available'/i.test(c.args[0]),
+      );
+    assert.strictEqual(updateCalls.length, 1);
+    assert.deepStrictEqual(updateCalls[0].args[1], [11]);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("DELETE /api/swaps/:id esegue rollback e release in caso di errore SQL", async () => {
+  const handler = getDeleteHandler(swapsRouter);
+  const req = { params: { id: "5" } };
+  const res = createMockRes();
+  const conn = createMockConn();
+
+  conn.query.onFirstCall().rejects(new Error("DB failure"));
+  const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
+
+  try {
+    await handler(req, res);
+
+    assert.strictEqual(res.statusCode, 500);
+    assert.strictEqual(conn.beginTransaction.callCount, 1);
+    assert.strictEqual(conn.rollback.callCount, 1);
+    assert.strictEqual(conn.commit.callCount, 0);
+    assert.strictEqual(conn.release.callCount, 1);
   } finally {
     getConnStub.restore();
   }
