@@ -203,4 +203,202 @@ router.post("/", async (req, res) => {
   }
 });
 
+// PATCH /api/swaps/:id - Accetta o rifiuta una proposta di scambio (Blocco 1: base + reject)
+router.patch("/:id", async (req, res) => {
+  const swapId = Number(req.params.id);
+  const responderId = Number(req.body.responder_id);
+  const action =
+    typeof req.body.action === "string"
+      ? req.body.action.trim().toLowerCase()
+      : "";
+
+  if (!swapId || !responderId || !["accept", "reject"].includes(action)) {
+    return res.status(400).json({
+      error:
+        'Servono id scambio, responder_id e action ("accept" oppure "reject")',
+    });
+  }
+
+  const connection = await db.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    // 1. Recupera la proposta di scambio
+    const [orders] = await connection.query(
+      "SELECT id, proposer_id, status FROM swap_orders WHERE id = ?",
+      [swapId],
+    );
+
+    if (orders.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ error: "Proposta di scambio non trovata" });
+    }
+
+    const order = orders[0];
+
+    if (order.status !== "pending") {
+      await connection.rollback();
+      return res.status(409).json({
+        error: `La proposta è già stata gestita (stato attuale: ${order.status})`,
+      });
+    }
+
+    // 2. Recupera le carte collegate alla proposta
+    const [items] = await connection.query(
+      `SELECT sop.product_id, sop.side, p.owner_id
+       FROM swap_order_products sop
+       JOIN products p ON p.id = sop.product_id
+       WHERE sop.swap_order_id = ?`,
+      [swapId],
+    );
+
+    const offeredIds = items
+      .filter((i) => i.side === "offered")
+      .map((i) => i.product_id);
+    const requestedItems = items.filter((i) => i.side === "requested");
+    const requestedIds = requestedItems.map((i) => i.product_id);
+
+    // Verifica che chi risponde sia il proprietario delle carte richieste (e non il proponente)
+    const ownsRequested =
+      requestedItems.length > 0 &&
+      requestedItems.every((item) => item.owner_id === responderId);
+
+    if (!ownsRequested || responderId === order.proposer_id) {
+      await connection.rollback();
+      return res.status(403).json({
+        error: "Non sei autorizzato a gestire questa proposta di scambio",
+      });
+    }
+
+    // 3. Caso RIFIUTO ('reject')
+    if (action === "reject") {
+      await connection.query(
+        "UPDATE swap_orders SET status = 'rejected' WHERE id = ?",
+        [swapId],
+      );
+
+      const involvedIds = [...new Set([...offeredIds, ...requestedIds])];
+
+      // Ripristina ad 'available' solo le carte che non hanno altre proposte 'pending'
+      for (const productId of involvedIds) {
+        const [pendingOthers] = await connection.query(
+          `SELECT COUNT(*) AS total
+           FROM swap_order_products sop
+           JOIN swap_orders so ON so.id = sop.swap_order_id
+           WHERE sop.product_id = ? AND so.status = 'pending'`,
+          [productId],
+        );
+
+        if (pendingOthers[0].total === 0) {
+          await connection.query(
+            "UPDATE products SET status = 'available' WHERE id = ?",
+            [productId],
+          );
+        }
+      }
+
+      await connection.commit();
+      return res.json({
+        id: swapId,
+        status: "rejected",
+        message: "Proposta rifiutata",
+      });
+    }
+
+    // 4. Caso ACCETTAZIONE ('accept')
+    await connection.query(
+      "UPDATE swap_orders SET status = 'accepted' WHERE id = ?",
+      [swapId],
+    );
+
+    const placeholdersOffered = offeredIds.map(() => "?").join(", ");
+    if (offeredIds.length > 0) {
+      await connection.query(
+        `UPDATE products
+         SET owner_id = ?, status = 'in_collection'
+         WHERE id IN (${placeholdersOffered})`,
+        [responderId, ...offeredIds],
+      );
+    }
+
+    const placeholdersRequested = requestedIds.map(() => "?").join(", ");
+    if (requestedIds.length > 0) {
+      await connection.query(
+        `UPDATE products
+         SET owner_id = ?, status = 'in_collection'
+         WHERE id IN (${placeholdersRequested})`,
+        [order.proposer_id, ...requestedIds],
+      );
+    }
+
+    const involvedIds = [...new Set([...offeredIds, ...requestedIds])];
+    const placeholdersInvolved = involvedIds.map(() => "?").join(", ");
+
+    // Rifiuta in automatico altre proposte 'pending' che usavano le stesse carte
+    const [conflictingSwaps] = await connection.query(
+      `SELECT DISTINCT sop.swap_order_id
+       FROM swap_order_products sop
+       JOIN swap_orders so ON so.id = sop.swap_order_id
+       WHERE sop.product_id IN (${placeholdersInvolved})
+         AND so.status = 'pending'`,
+      involvedIds,
+    );
+
+    const conflictingIds = conflictingSwaps.map((s) => s.swap_order_id);
+
+    if (conflictingIds.length > 0) {
+      const placeholdersConflicts = conflictingIds.map(() => "?").join(", ");
+      await connection.query(
+        `UPDATE swap_orders
+         SET status = 'rejected'
+         WHERE id IN (${placeholdersConflicts})`,
+        conflictingIds,
+      );
+
+      // Trova tutte le carte toccate dalle proposte appena chiuse (escluse quelle già 'in_collection')
+      const [otherItems] = await connection.query(
+        `SELECT DISTINCT product_id
+         FROM swap_order_products
+         WHERE swap_order_id IN (${placeholdersConflicts})`,
+        conflictingIds,
+      );
+
+      for (const row of otherItems) {
+        if (involvedIds.includes(row.product_id)) continue;
+
+        const [stillPending] = await connection.query(
+          `SELECT COUNT(*) AS total
+           FROM swap_order_products sop
+           JOIN swap_orders so ON so.id = sop.swap_order_id
+           WHERE sop.product_id = ? AND so.status = 'pending'`,
+          [row.product_id],
+        );
+
+        if (stillPending[0].total === 0) {
+          await connection.query(
+            "UPDATE products SET status = 'available' WHERE id = ?",
+            [row.product_id],
+          );
+        }
+      }
+    }
+
+    await connection.commit();
+    return res.json({
+      id: swapId,
+      status: "accepted",
+      message: "Scambio accettato e proprietà aggiornate",
+    });
+  } catch (err) {
+    await connection.rollback();
+    console.error("Errore PATCH /api/swaps/:id:", err);
+    return res
+      .status(500)
+      .json({ error: "Errore durante la gestione della proposta" });
+  } finally {
+    connection.release();
+  }
+});
+
 module.exports = router;
