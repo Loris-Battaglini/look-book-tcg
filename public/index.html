@@ -276,18 +276,66 @@
       }
 
       .user-list,
-      .product-list {
+      .product-list,
+      .collection-list {
         display: grid;
         gap: 0.55rem;
       }
 
       .user-row,
-      .product-card {
+      .product-card,
+      .collection-owner {
         min-width: 0;
         padding: 0.75rem;
         border: 1px solid #ffffff0d;
         border-radius: 9px;
         background: var(--surface-raised);
+      }
+
+      .collection-owner {
+        display: grid;
+        gap: 0.55rem;
+      }
+
+      .collection-owner-heading {
+        color: var(--muted);
+        font-size: 0.76rem;
+        font-weight: 700;
+      }
+
+      .collection-card {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.7rem;
+        min-width: 0;
+        padding: 0.62rem;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+      }
+
+      .collection-card-info {
+        min-width: 0;
+      }
+
+      .collection-card-title {
+        overflow-wrap: anywhere;
+        font-size: 0.82rem;
+        font-weight: 700;
+      }
+
+      .collection-card-meta {
+        margin-top: 0.2rem;
+        color: var(--muted);
+        font-size: 0.74rem;
+      }
+
+      .collection-card button {
+        flex: 0 0 auto;
+        min-height: 34px;
+        padding: 0.45rem 0.65rem;
+        font-size: 0.74rem;
       }
 
       .user-row {
@@ -308,6 +356,20 @@
         color: var(--muted);
         font-size: 0.78rem;
         overflow-wrap: anywhere;
+      }
+
+      .wallet-balance {
+        display: block;
+        width: fit-content;
+        margin-top: 0.45rem;
+        padding: 0.32rem 0.58rem;
+        border: 1px solid #8e6d325c;
+        border-radius: 999px;
+        background: #d7a94b12;
+        color: var(--gold-bright);
+        font-size: 0.84rem;
+        font-variant-numeric: tabular-nums;
+        font-weight: 800;
       }
 
       .id-chip,
@@ -617,6 +679,16 @@
 
             <div class="data-block">
               <div class="subheading">
+                <h3>Collezioni utenti</h3>
+                <span class="count" id="collectionCount">0</span>
+              </div>
+              <div class="collection-list" id="collectionList">
+                <div class="empty-state">Carica gli utenti per vedere le collezioni.</div>
+              </div>
+            </div>
+
+            <div class="data-block">
+              <div class="subheading">
                 <h3>Carte in vetrina</h3>
                 <span class="count" id="productCount">0</span>
               </div>
@@ -734,6 +806,21 @@
                     value="0"
                   />
                 </div>
+                <div class="field">
+                  <label for="receiverId">
+                    ID ricevente
+                    <span class="hint">
+                      (necessario se Carte richieste è vuoto)
+                    </span>
+                  </label>
+                  <input
+                    id="receiverId"
+                    name="receiver_id"
+                    type="number"
+                    min="1"
+                    placeholder="Es. 2"
+                  />
+                </div>
                 <div class="field full">
                   <label for="offeredIds">
                     Carte offerte <span class="hint">(facoltativo)</span>
@@ -746,13 +833,14 @@
                   />
                 </div>
                 <div class="field full">
-                  <label for="requestedIds">Carte richieste</label>
+                  <label for="requestedIds">
+                    Carte richieste <span class="hint">(facoltativo)</span>
+                  </label>
                   <input
                     id="requestedIds"
                     name="requested_product_ids"
                     type="text"
-                    required
-                    placeholder="ID separati da virgola, es. 8, 11"
+                    placeholder="ID separati da virgola, es. 8, 11; lascia vuoto per vendere"
                   />
                 </div>
                 <div class="field full">
@@ -765,6 +853,12 @@
                     placeholder="Aggiungi un messaggio alla proposta"
                   ></textarea>
                 </div>
+                <p class="footnote">
+                  Conguaglio: + = paga chi propone; - = paga chi riceve.
+                  Lascia Carte offerte vuote per un acquisto diretto (+);
+                  lascia Carte richieste vuote per una cessione (-) e indica
+                  l'ID ricevente.
+                </p>
               </div>
               <div class="form-actions">
                 <button type="submit">Invia proposta</button>
@@ -863,8 +957,19 @@
     <script>
       const userList = document.getElementById("userList");
       const productList = document.getElementById("productList");
+      const collectionList = document.getElementById("collectionList");
       const httpStatus = document.getElementById("httpStatus");
       const responseBody = document.getElementById("responseBody");
+      const currencyFormatter = new Intl.NumberFormat("it-IT", {
+        style: "currency",
+        currency: "EUR",
+      });
+      const productStatusLabels = {
+        available: "Disponibile",
+        in_negotiation: "In trattativa",
+        in_collection: "In collezione",
+        completed: "Completata",
+      };
 
       function showResponse(status, payload, isSuccess) {
         httpStatus.textContent = status;
@@ -877,6 +982,7 @@
 
       async function requestApi(url, options = {}) {
         const requestOptions = { method: options.method || "GET" };
+        const displayResponse = options.displayResponse !== false;
         if (options.body !== undefined) {
           requestOptions.headers = { "Content-Type": "application/json" };
           requestOptions.body = JSON.stringify(options.body);
@@ -896,16 +1002,20 @@
             payload = null;
           }
 
-          showResponse(
-            `HTTP ${response.status} ${response.statusText}`,
-            payload,
-            response.ok,
-          );
+          if (displayResponse) {
+            showResponse(
+              `HTTP ${response.status} ${response.statusText}`,
+              payload,
+              response.ok,
+            );
+          }
           return { ok: response.ok, payload };
         } catch (error) {
           const message =
             error instanceof Error ? error.message : "Errore di rete";
-          showResponse("Errore di rete", { error: message }, false);
+          if (displayResponse) {
+            showResponse("Errore di rete", { error: message }, false);
+          }
           return null;
         }
       }
@@ -935,9 +1045,11 @@
             makeElement("div", "user-name", user.username || "Utente"),
             makeElement("div", "user-email", user.email || ""),
             makeElement(
-              "div",
-              "user-email",
-              `Wallet: € ${Number(user.wallet_balance || 0).toFixed(2)}`,
+              "span",
+              "wallet-balance",
+              Number.isFinite(Number(user.wallet_balance))
+                ? `Wallet ${currencyFormatter.format(Number(user.wallet_balance))}`
+                : "Saldo non disponibile",
             ),
           );
           row.append(details, makeElement("span", "id-chip", `#${user.id}`));
@@ -971,7 +1083,9 @@
           const statusBadge = makeElement(
             "span",
             `badge ${status ? `status-${status}` : ""}`,
-            product.status || "stato non disponibile",
+            productStatusLabels[product.status] ||
+              product.status ||
+              "Stato non disponibile",
           );
           top.append(title, statusBadge);
 
@@ -1017,6 +1131,134 @@
         productList.replaceChildren(...cards);
       }
 
+      function renderCollections(products, users) {
+        document.getElementById("collectionCount").textContent = String(
+          products.length,
+        );
+        const collections = users
+          .map((user) => ({
+            user,
+            products: products.filter(
+              (product) => Number(product.owner_id) === Number(user.id),
+            ),
+          }))
+          .filter((collection) => collection.products.length > 0);
+
+        if (!collections.length) {
+          renderEmpty(
+            collectionList,
+            "Nessuna carta in collezione per gli utenti caricati.",
+          );
+          return;
+        }
+
+        const groups = collections.map(({ user, products: userProducts }) => {
+          const group = makeElement("section", "collection-owner");
+          group.append(
+            makeElement(
+              "div",
+              "collection-owner-heading",
+              `${user.username || "Utente"} · #${user.id}`,
+            ),
+          );
+
+          for (const product of userProducts) {
+            const card = makeElement("div", "collection-card");
+            const info = makeElement("div", "collection-card-info");
+            const title = product.title || "Carta senza titolo";
+            const grading = [
+              product.grading_company,
+              product.grade !== undefined && product.grade !== null
+                ? `Grade ${product.grade}`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            info.append(
+              makeElement("div", "collection-card-title", `#${product.id} · ${title}`),
+              makeElement(
+                "div",
+                "collection-card-meta",
+                grading || "Gradazione non disponibile",
+              ),
+            );
+
+            const button = makeElement("button", "secondary", "Metti in vetrina");
+            button.type = "button";
+            button.dataset.productId = String(product.id);
+            button.dataset.ownerId = String(user.id);
+            button.setAttribute(
+              "aria-label",
+              `Metti in vetrina ${title} (#${product.id})`,
+            );
+            card.append(info, button);
+            group.append(card);
+          }
+
+          return group;
+        });
+        collectionList.replaceChildren(...groups);
+      }
+
+      async function refreshCollections(users) {
+        const result = await requestApi("/api/products?status=in_collection", {
+          displayResponse: false,
+        });
+        if (!result?.ok) {
+          showResponse(
+            "Aggiornamento collezioni non riuscito",
+            result?.payload ?? { error: "Richiesta non riuscita" },
+            false,
+          );
+          return;
+        }
+
+        renderCollections(
+          Array.isArray(result.payload) ? result.payload : [],
+          users,
+        );
+      }
+
+      async function refreshCatalog() {
+        const [usersResult, productsResult, collectionsResult] = await Promise.all([
+          requestApi("/api/users", { displayResponse: false }),
+          requestApi("/api/products", { displayResponse: false }),
+          requestApi("/api/products?status=in_collection", {
+            displayResponse: false,
+          }),
+        ]);
+
+        if (!usersResult?.ok || !productsResult?.ok || !collectionsResult?.ok) {
+          const failedEndpoint = !usersResult?.ok
+            ? "/api/users"
+            : !productsResult?.ok
+              ? "/api/products"
+              : "/api/products?status=in_collection";
+          const failedResult = !usersResult?.ok
+            ? usersResult
+            : !productsResult?.ok
+              ? productsResult
+              : collectionsResult;
+          showResponse(
+            `Aggiornamento ${failedEndpoint} non riuscito`,
+            failedResult?.payload ?? { error: "Richiesta non riuscita" },
+            false,
+          );
+          return;
+        }
+
+        renderUsers(Array.isArray(usersResult.payload) ? usersResult.payload : []);
+        renderProducts(
+          Array.isArray(productsResult.payload) ? productsResult.payload : [],
+        );
+        renderCollections(
+          Array.isArray(collectionsResult.payload)
+            ? collectionsResult.payload
+            : [],
+          Array.isArray(usersResult.payload) ? usersResult.payload : [],
+        );
+      }
+
       function parseProductIds(value) {
         if (!value.trim()) return [];
         const values = value
@@ -1046,7 +1288,9 @@
       document.getElementById("loadUsers").addEventListener("click", async () => {
         const result = await requestApi("/api/users");
         if (result?.ok) {
-          renderUsers(Array.isArray(result.payload) ? result.payload : []);
+          const users = Array.isArray(result.payload) ? result.payload : [];
+          renderUsers(users);
+          await refreshCollections(users);
         }
       });
 
@@ -1091,6 +1335,9 @@
         .addEventListener("submit", async (event) => {
           event.preventDefault();
           try {
+            const receiverIdValue = document
+              .getElementById("receiverId")
+              .value.trim();
             const body = {
               proposer_id: requiredId(
                 document.getElementById("proposerId").value,
@@ -1106,11 +1353,44 @@
                 Number(document.getElementById("cashAdjustment").value) || 0,
               message: document.getElementById("swapMessage").value,
             };
-            await requestApi("/api/swaps", { method: "POST", body });
+            if (receiverIdValue) {
+              body.receiver_id = requiredId(receiverIdValue, "ID ricevente");
+            }
+            const result = await requestApi("/api/swaps", {
+              method: "POST",
+              body,
+            });
+            if (result?.ok) await refreshCatalog();
           } catch (error) {
             showLocalError(error);
           }
         });
+
+      collectionList.addEventListener("click", async (event) => {
+        const button =
+          event.target instanceof Element
+            ? event.target.closest("button[data-product-id]")
+            : null;
+        if (!button) return;
+
+        button.disabled = true;
+        try {
+          const productId = requiredId(button.dataset.productId, "ID carta");
+          const ownerId = requiredId(button.dataset.ownerId, "ID proprietario");
+          const result = await requestApi(
+            `/api/products/${productId}/status`,
+            {
+              method: "PATCH",
+              body: { status: "available", owner_id: ownerId },
+            },
+          );
+          if (result?.ok) await refreshCatalog();
+        } catch (error) {
+          showLocalError(error);
+        } finally {
+          button.disabled = false;
+        }
+      });
 
       document
         .getElementById("listSwapsForm")
@@ -1160,13 +1440,14 @@
               "ID responder",
             );
             const selection = document.getElementById("swapAction").value;
-            await requestApi(`/api/swaps/${id}`, {
+            const result = await requestApi(`/api/swaps/${id}`, {
               method: "PATCH",
               body: {
                 responder_id: responderId,
                 action: selection === "accepted" ? "accept" : "reject",
               },
             });
+            if (result?.ok) await refreshCatalog();
           } catch (error) {
             showLocalError(error);
           }

@@ -29,15 +29,31 @@ router.post("/", async (req, res) => {
       ? Number(req.body.cash_adjustment)
       : 0;
   const message = clean(req.body.message) || null;
+  const hasOfferedProducts = offeredIds.length > 0;
+  const hasRequestedProducts = requestedIds.length > 0;
 
   if (
     !proposerId ||
-    requestedIds.length === 0 ||
-    Number.isNaN(cashAdjustment)
+    (!hasOfferedProducts && !hasRequestedProducts) ||
+    !Number.isFinite(cashAdjustment)
   ) {
     return res.status(400).json({
       error:
-        "Servono proposer_id, almeno una carta in requested_product_ids e un cash_adjustment valido",
+        "Servono proposer_id, almeno una carta tra offered_product_ids e requested_product_ids e un cash_adjustment valido",
+    });
+  }
+
+  if (!hasOfferedProducts && cashAdjustment <= 0) {
+    return res.status(400).json({
+      error:
+        "Per acquistare una carta senza offrirne altre è necessario indicare un conguaglio positivo",
+    });
+  }
+
+  if (!hasRequestedProducts && cashAdjustment >= 0) {
+    return res.status(400).json({
+      error:
+        "Per cedere una carta senza richiederne altre è necessario indicare un conguaglio negativo",
     });
   }
 
@@ -101,13 +117,41 @@ router.post("/", async (req, res) => {
     const requestedProducts = products.filter((product) =>
       requestedIds.includes(product.id),
     );
-    const receiverId = requestedProducts[0].owner_id;
+    const receiverId = hasRequestedProducts
+      ? requestedProducts[0].owner_id
+      : Number(req.body.receiver_id);
+
+    if (!Number.isInteger(receiverId) || receiverId <= 0) {
+      await connection.rollback();
+      return res.status(400).json({
+        error:
+          "receiver_id è obbligatorio quando non vengono richieste carte",
+      });
+    }
+
+    if (receiverId === proposerId) {
+      await connection.rollback();
+      return res
+        .status(400)
+        .json({ error: "Il ricevente non può coincidere con il proponente" });
+    }
 
     if (requestedProducts.some((product) => product.owner_id !== receiverId)) {
       await connection.rollback();
       return res.status(400).json({
         error: "Tutti i prodotti richiesti devono appartenere allo stesso utente",
       });
+    }
+
+    if (!hasRequestedProducts) {
+      const [receivers] = await connection.query(
+        "SELECT id FROM users WHERE id = ?",
+        [receiverId],
+      );
+      if (receivers.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ error: "Utente ricevente non trovato" });
+      }
     }
 
     // 4. Inserisce la testata in swap_orders
@@ -234,10 +278,11 @@ router.patch("/:id", async (req, res) => {
     const requestedItems = items.filter((i) => i.side === "requested");
     const requestedIds = requestedItems.map((i) => i.product_id);
 
-    // Verifica che chi risponde sia il proprietario delle carte richieste (e non il proponente)
+    // Il responder deve possedere le carte richieste o coincidere col receiver.
     const ownsRequested =
-      requestedItems.length > 0 &&
-      requestedItems.every((item) => item.owner_id === responderId);
+      requestedItems.length > 0
+        ? requestedItems.every((item) => item.owner_id === responderId)
+        : responderId === order.receiver_id;
 
     if (!ownsRequested || responderId === order.proposer_id) {
       await connection.rollback();

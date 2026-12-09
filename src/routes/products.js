@@ -9,6 +9,7 @@ const productStatuses = new Set([
   "in_collection",
   "completed",
 ]);
+const manualProductStatuses = new Set(["available", "in_collection"]);
 
 // GET /api/products - Carte visibili in vetrina
 router.get("/", async (req, res) => {
@@ -26,6 +27,15 @@ router.get("/", async (req, res) => {
       params.push(status);
     } else {
       conditions.push("p.status IN ('available', 'in_negotiation')");
+    }
+
+    if (query.owner_id !== undefined && String(query.owner_id).trim() !== "") {
+      const ownerId = Number(query.owner_id);
+      if (!Number.isInteger(ownerId) || ownerId <= 0) {
+        return res.status(400).json({ error: "Parametro owner_id non valido" });
+      }
+      conditions.push("p.owner_id = ?");
+      params.push(ownerId);
     }
 
     const gradingCompany = clean(query.grading_company);
@@ -57,7 +67,13 @@ router.get("/", async (req, res) => {
       FROM products p
       JOIN users u ON u.id = p.owner_id
       WHERE ${conditions.join(" AND ")}
-      ORDER BY p.created_at DESC
+      ORDER BY
+        CASE p.status
+          WHEN 'available' THEN 0
+          WHEN 'in_negotiation' THEN 1
+          ELSE 2
+        END,
+        p.created_at DESC
     `, params);
 
     res.json(rows);
@@ -185,6 +201,105 @@ router.get("/sold", async (req, res) => {
     res
       .status(500)
       .json({ error: "Errore nel recupero dello storico vendite" });
+  }
+});
+
+// PATCH /api/products/:id/status - Sposta una carta tra collezione e vetrina
+router.patch("/:id/status", async (req, res) => {
+  const productId = Number(req.params.id);
+  const body = req.body || {};
+  const ownerId = Number(body.owner_id);
+  const status = clean(body.status);
+
+  if (
+    !Number.isInteger(productId) ||
+    productId <= 0 ||
+    !Number.isInteger(ownerId) ||
+    ownerId <= 0
+  ) {
+    return res
+      .status(400)
+      .json({ error: "ID prodotto e owner_id validi sono obbligatori" });
+  }
+
+  if (!manualProductStatuses.has(status)) {
+    return res.status(400).json({
+      error: "Lo stato deve essere 'available' oppure 'in_collection'",
+    });
+  }
+
+  let connection;
+  let transactionStarted = false;
+
+  try {
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+    transactionStarted = true;
+
+    const [rows] = await connection.query(
+      "SELECT id, owner_id, status FROM products WHERE id = ? FOR UPDATE",
+      [productId],
+    );
+
+    if (rows.length === 0) {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(404).json({ error: "Carta non trovata" });
+    }
+
+    const product = rows[0];
+    if (Number(product.owner_id) !== ownerId) {
+      await connection.rollback();
+      transactionStarted = false;
+      return res
+        .status(403)
+        .json({ error: "Non sei il proprietario di questa carta" });
+    }
+
+    if (product.status === "in_negotiation") {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(409).json({
+        error: "La carta è in trattativa e non può essere spostata manualmente",
+      });
+    }
+
+    await connection.query(
+      "UPDATE products SET status = ? WHERE id = ?",
+      [status, productId],
+    );
+    const [updatedRows] = await connection.query(
+      `SELECT p.*, u.username AS owner_username
+       FROM products p
+       JOIN users u ON u.id = p.owner_id
+       WHERE p.id = ?`,
+      [productId],
+    );
+    if (updatedRows.length === 0) {
+      throw new Error("Carta non trovata dopo l'aggiornamento dello stato");
+    }
+
+    await connection.commit();
+    transactionStarted = false;
+    return res.json(updatedRows[0]);
+  } catch (err) {
+    if (connection && transactionStarted) {
+      try {
+        await connection.rollback();
+        transactionStarted = false;
+      } catch (rollbackError) {
+        console.error(
+          "Errore rollback PATCH /api/products/:id/status:",
+          rollbackError,
+        );
+      }
+    }
+    console.error("Errore PATCH /api/products/:id/status:", err);
+    return res
+      .status(500)
+      .json({ error: "Errore durante l'aggiornamento dello stato della carta" });
+  } finally {
+    if (connection) connection.release();
   }
 });
 
