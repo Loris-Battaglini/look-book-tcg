@@ -2002,9 +2002,26 @@ test("DELETE /api/swaps/:id restituisce 400 se id non e valido", async () => {
   }
 });
 
+test("DELETE /api/swaps/:id restituisce 400 se manca l'utente richiedente", async () => {
+  const handler = getDeleteHandler(swapsRouter);
+  const req = { params: { id: "5" }, body: {} };
+  const res = createMockRes();
+  const getConnStub = sinon.stub(db, "getConnection");
+
+  try {
+    await handler(req, res);
+
+    assert.equal(res.statusCode, 400);
+    assert.match(res.payload.error, /user_id o proposer_id valido/);
+    assert.equal(getConnStub.called, false);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
 test("DELETE /api/swaps/:id restituisce 404 ed esegue rollback se l'ordine non esiste", async () => {
   const handler = getDeleteHandler(swapsRouter);
-  const req = { params: { id: "999" } };
+  const req = { params: { id: "999" }, body: { user_id: 1 } };
   const res = createMockRes();
   const conn = createMockConn();
 
@@ -2024,38 +2041,170 @@ test("DELETE /api/swaps/:id restituisce 404 ed esegue rollback se l'ordine non e
   }
 });
 
-test("DELETE /api/swaps/:id elimina un ordine pending e riporta ad available le carte libere", async () => {
+test("DELETE /api/swaps/:id nega il permesso a receiver ed estranei", async () => {
   const handler = getDeleteHandler(swapsRouter);
-  const req = { params: { id: "5" } };
-  const res = createMockRes();
+  for (const requesterId of [2, 3]) {
+    const conn = createMockConn();
+    conn.query.onFirstCall().resolves([[
+      { id: 5, proposer_id: 1, status: "pending" },
+    ]]);
+    const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
+
+    try {
+      const res = createMockRes();
+      await handler(
+        { params: { id: "5" }, body: { user_id: requesterId } },
+        res,
+      );
+
+      assert.equal(res.statusCode, 403);
+      assert.equal(conn.rollback.calledOnce, true);
+      assert.equal(conn.commit.called, false);
+      assert.equal(conn.query.calledOnce, true);
+    } finally {
+      getConnStub.restore();
+    }
+  }
+});
+
+test("DELETE /api/swaps/:id rifiuta ordini gia gestiti o scaduti", async () => {
+  const handler = getDeleteHandler(swapsRouter);
+  for (const status of ["accepted", "rejected", "expired"]) {
+    const conn = createMockConn();
+    conn.query.onFirstCall().resolves([[
+      { id: 5, proposer_id: 1, status },
+    ]]);
+    const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
+
+    try {
+      const res = createMockRes();
+      await handler(
+        { params: { id: "5" }, body: { proposer_id: 1 } },
+        res,
+      );
+
+      assert.equal(res.statusCode, 409);
+      assert.match(res.payload.error, new RegExp(`stato attuale: ${status}`));
+      assert.equal(conn.rollback.calledOnce, true);
+      assert.equal(conn.commit.called, false);
+      assert.equal(conn.query.calledOnce, true);
+    } finally {
+      getConnStub.restore();
+    }
+  }
+});
+
+test("DELETE /api/swaps/:id elimina l'offerta del proposer e libera solo carte senza offerte attive", async () => {
+  const handler = getDeleteHandler(swapsRouter);
   const conn = createMockConn();
+  const releasedProductIds = [];
+  conn.query.callsFake(async (sql, params = []) => {
+    const queryText = String(sql);
 
-  conn.query.onCall(0).resolves([[{ id: 5, status: "pending" }]]);
-  conn.query.onCall(1).resolves([[{ product_id: 11 }, { product_id: 22 }]]);
-  conn.query.onCall(2).resolves([{ affectedRows: 2 }]);
-  conn.query.onCall(3).resolves([{ affectedRows: 1 }]);
-  conn.query.onCall(4).resolves([[{ total: 0 }]]);
-  conn.query.onCall(5).resolves([{ affectedRows: 1 }]);
-  conn.query.onCall(6).resolves([[{ total: 1 }]]);
-
+    if (queryText.includes("SELECT id, proposer_id, status")) {
+      return [[{ id: 5, proposer_id: 1, status: "pending" }]];
+    }
+    if (queryText.includes("SELECT DISTINCT product_id")) {
+      return [[{ product_id: 11 }, { product_id: 22 }]];
+    }
+    if (queryText.includes("FROM products") && queryText.includes("FOR UPDATE")) {
+      return [[{ id: 11 }, { id: 22 }]];
+    }
+    if (queryText.includes("SELECT COUNT(*) AS total")) {
+      return [[{ total: params[0] === 11 ? 0 : 1 }]];
+    }
+    if (
+      queryText.includes("UPDATE products") &&
+      queryText.includes("SET status = 'available'")
+    ) {
+      releasedProductIds.push(params[0]);
+      return [{ affectedRows: 1 }];
+    }
+    return [{ affectedRows: 1 }];
+  });
   const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
 
   try {
+    const res = createMockRes();
+    await handler(
+      { params: { id: "5" }, query: { user_id: "1" } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.payload.id, 5);
+    assert.equal(conn.beginTransaction.calledOnce, true);
+    assert.equal(conn.commit.calledOnce, true);
+    assert.equal(conn.rollback.called, false);
+    assert.deepEqual(releasedProductIds, [11]);
+
+    const orderLock = conn.query
+      .getCalls()
+      .find((call) =>
+        String(call.args[0]).includes("FROM swap_orders") &&
+        String(call.args[0]).includes("FOR UPDATE"),
+      );
+    assert.ok(orderLock);
+    const activeOffersQuery = conn.query
+      .getCalls()
+      .find((call) => String(call.args[0]).includes("SELECT COUNT(*) AS total"));
+    assert.match(activeOffersQuery.args[0], /created_at > DATE_SUB\(NOW\(\), INTERVAL 3 DAY\)/);
+    assert.equal(conn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("DELETE automatico scade prima una proposta oltre 72 ore e poi restituisce 409", async () => {
+  const expiryConnection = createMockConn();
+  expiryConnection.query.callsFake(async (sql) => {
+    const queryText = String(sql);
+    if (queryText.includes("SELECT id") && queryText.includes("FROM swap_orders")) {
+      return [[{ id: 73 }]];
+    }
+    if (queryText.includes("SELECT DISTINCT product_id")) {
+      return [[{ product_id: 23 }]];
+    }
+    if (queryText.includes("FROM products") && queryText.includes("FOR UPDATE")) {
+      return [[{ id: 23, status: "in_negotiation" }]];
+    }
+    if (queryText.includes("SELECT COUNT(*) AS total")) {
+      return [[{ total: 0 }]];
+    }
+    return [{ affectedRows: 1 }];
+  });
+  const deleteConnection = createMockConn();
+  deleteConnection.query.onFirstCall().resolves([[
+    { id: 73, proposer_id: 1, status: "expired" },
+  ]]);
+  const getConnStub = sinon
+    .stub(db, "getConnection")
+    .onFirstCall()
+    .resolves(expiryConnection)
+    .onSecondCall()
+    .resolves(deleteConnection);
+  const middleware = getExpiryMiddleware(swapsRouter);
+  const handler = getDeleteHandler(swapsRouter);
+  const req = {
+    method: "DELETE",
+    path: "/73",
+    params: { id: "73" },
+    body: { user_id: 1 },
+  };
+  const res = createMockRes();
+  let nextCalled = false;
+
+  try {
+    await middleware(req, res, () => {
+      nextCalled = true;
+    });
+    assert.equal(nextCalled, true);
     await handler(req, res);
 
-    assert.strictEqual(res.statusCode, 200);
-    assert.strictEqual(conn.beginTransaction.callCount, 1);
-    assert.strictEqual(conn.commit.callCount, 1);
-    assert.strictEqual(conn.rollback.callCount, 0);
-    assert.strictEqual(conn.release.callCount, 1);
-
-    const updateCalls = conn.query
-      .getCalls()
-      .filter((c) =>
-        /UPDATE products SET status = 'available'/i.test(c.args[0]),
-      );
-    assert.strictEqual(updateCalls.length, 1);
-    assert.deepStrictEqual(updateCalls[0].args[1], [11]);
+    assert.equal(res.statusCode, 409);
+    assert.match(res.payload.error, /stato attuale: expired/);
+    assert.equal(expiryConnection.commit.calledOnce, true);
+    assert.equal(deleteConnection.rollback.calledOnce, true);
   } finally {
     getConnStub.restore();
   }
@@ -2063,7 +2212,7 @@ test("DELETE /api/swaps/:id elimina un ordine pending e riporta ad available le 
 
 test("DELETE /api/swaps/:id esegue rollback e release in caso di errore SQL", async () => {
   const handler = getDeleteHandler(swapsRouter);
-  const req = { params: { id: "5" } };
+  const req = { params: { id: "5" }, body: { user_id: 1 } };
   const res = createMockRes();
   const conn = createMockConn();
 

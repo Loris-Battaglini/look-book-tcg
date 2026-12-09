@@ -13,7 +13,7 @@ const {
 const router = express.Router();
 
 router.use(async (req, res, next) => {
-  if (req.method !== "GET" && req.method !== "PATCH") return next();
+  if (!["GET", "PATCH", "DELETE"].includes(req.method)) return next();
 
   try {
     await expirePendingSwaps();

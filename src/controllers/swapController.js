@@ -88,13 +88,16 @@ async function restoreProductsIfUnused(conn, productIds) {
       JOIN swap_orders so ON so.id = sop.swap_order_id
       WHERE sop.product_id = ?
         AND so.status = 'pending'
+        AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)
       `,
       [productId],
     );
 
     if (Number(pendingOthers[0]?.total || 0) === 0) {
       await conn.query(
-        "UPDATE products SET status = 'available' WHERE id = ?",
+        `UPDATE products
+         SET status = 'available'
+         WHERE id = ? AND status = 'in_negotiation'`,
         [productId],
       );
     }
@@ -327,6 +330,18 @@ async function deleteSwap(req, res) {
     return res.status(400).json({ error: "ID scambio non valido" });
   }
 
+  const requesterId =
+    req.user?.id ??
+    req.body?.user_id ??
+    req.body?.proposer_id ??
+    req.query?.user_id ??
+    req.query?.proposer_id;
+  if (!isValidPositiveInt(requesterId)) {
+    return res.status(400).json({
+      error: "user_id o proposer_id valido è obbligatorio per cancellare lo scambio",
+    });
+  }
+
   const swapId = Number(req.params.id);
   const connection = await db.getConnection();
 
@@ -334,13 +349,23 @@ async function deleteSwap(req, res) {
     await connection.beginTransaction();
 
     const [orders] = await connection.query(
-      "SELECT id, status FROM swap_orders WHERE id = ?",
+      `SELECT id, proposer_id, status
+       FROM swap_orders
+       WHERE id = ?
+       FOR UPDATE`,
       [swapId],
     );
 
     if (orders.length === 0) {
       await connection.rollback();
       return res.status(404).json({ error: "Proposta di scambio non trovata" });
+    }
+
+    if (Number(orders[0].proposer_id) !== Number(requesterId)) {
+      await connection.rollback();
+      return res.status(403).json({
+        error: "Solo il proponente può ritirare la propria offerta",
+      });
     }
 
     if (orders[0].status !== "pending") {
@@ -356,13 +381,28 @@ async function deleteSwap(req, res) {
     );
     const productIds = linkedProducts.map((row) => row.product_id);
 
+    let negotiatingProductIds = [];
+    if (productIds.length > 0) {
+      const placeholders = productIds.map(() => "?").join(", ");
+      const [negotiatingProducts] = await connection.query(
+        `SELECT id
+         FROM products
+         WHERE id IN (${placeholders})
+           AND status = 'in_negotiation'
+         ORDER BY id
+         FOR UPDATE`,
+        productIds,
+      );
+      negotiatingProductIds = negotiatingProducts.map((row) => row.id);
+    }
+
     await connection.query(
       "DELETE FROM swap_order_products WHERE swap_order_id = ?",
       [swapId],
     );
     await connection.query("DELETE FROM swap_orders WHERE id = ?", [swapId]);
 
-    await restoreProductsIfUnused(connection, productIds);
+    await restoreProductsIfUnused(connection, negotiatingProductIds);
 
     await connection.commit();
     return res.status(200).json({

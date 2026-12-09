@@ -931,6 +931,18 @@
                     />
                   </div>
                   <div class="field full">
+                    <label for="deleteRequesterId">
+                      ID utente / proponente per DELETE
+                      <span class="hint">(solo chi ha inviato l'offerta può ritirarla)</span>
+                    </label>
+                    <input
+                      id="deleteRequesterId"
+                      type="number"
+                      min="1"
+                      placeholder="Es. ID del proponente"
+                    />
+                  </div>
+                  <div class="field full">
                     <label for="swapAction">Esito</label>
                     <select id="swapAction">
                       <option value="accepted">Accetta (accepted)</option>
@@ -1498,10 +1510,18 @@
             document.getElementById("actionSwapId").value,
             "ID scambio",
           );
+          const requesterId = requiredId(
+            document.getElementById("deleteRequesterId").value,
+            "ID utente / proponente",
+          );
           if (!window.confirm(`Eliminare la proposta di scambio #${id}?`)) {
             return;
           }
-          await requestApi(`/api/swaps/${id}`, { method: "DELETE" });
+          const query = new URLSearchParams({ user_id: String(requesterId) });
+          const result = await requestApi(`/api/swaps/${id}?${query}`, {
+            method: "DELETE",
+          });
+          if (result?.ok) await refreshCatalog();
         } catch (error) {
           showLocalError(error);
         }
