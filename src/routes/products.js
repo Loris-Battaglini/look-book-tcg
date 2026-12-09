@@ -3,17 +3,62 @@ const db = require("../db");
 
 const router = express.Router();
 const { clean } = require("../utils/clean");
+const productStatuses = new Set([
+  "available",
+  "in_negotiation",
+  "in_collection",
+  "completed",
+]);
 
 // GET /api/products - Carte visibili in vetrina
 router.get("/", async (req, res) => {
   try {
+    const query = req.query || {};
+    const conditions = [];
+    const params = [];
+    const status = clean(query.status);
+
+    if (status) {
+      if (!productStatuses.has(status)) {
+        return res.status(400).json({ error: "Parametro status non valido" });
+      }
+      conditions.push("p.status = ?");
+      params.push(status);
+    } else {
+      conditions.push("p.status IN ('available', 'in_negotiation')");
+    }
+
+    const gradingCompany = clean(query.grading_company);
+    if (gradingCompany) {
+      conditions.push("UPPER(p.grading_company) = UPPER(?)");
+      params.push(gradingCompany);
+    }
+
+    for (const [field, operator] of [
+      ["grade", "="],
+      ["min_grade", ">="],
+    ]) {
+      const value = query[field];
+      if (value === undefined || String(value).trim() === "") continue;
+
+      const numericGrade = Number(value);
+      if (!Number.isFinite(numericGrade)) {
+        return res
+          .status(400)
+          .json({ error: `Parametro ${field} non valido` });
+      }
+
+      conditions.push(`CAST(p.grade AS DECIMAL(4,1)) ${operator} ?`);
+      params.push(numericGrade);
+    }
+
     const [rows] = await db.query(`
       SELECT p.*, u.username AS owner_username
       FROM products p
       JOIN users u ON u.id = p.owner_id
-      WHERE p.status IN ('available', 'in_negotiation')
+      WHERE ${conditions.join(" AND ")}
       ORDER BY p.created_at DESC
-    `);
+    `, params);
 
     res.json(rows);
   } catch (err) {
