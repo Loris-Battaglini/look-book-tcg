@@ -101,6 +101,100 @@ async function restoreProductsIfUnused(conn, productIds) {
   }
 }
 
+async function expirePendingSwaps() {
+  const connection = await db.getConnection();
+  let transactionStarted = false;
+
+  try {
+    await connection.beginTransaction();
+    transactionStarted = true;
+
+    const [expiredOrders] = await connection.query(
+      `SELECT id
+       FROM swap_orders
+       WHERE status = 'pending'
+         AND created_at <= DATE_SUB(NOW(), INTERVAL 3 DAY)
+       ORDER BY created_at, id
+       FOR UPDATE`,
+    );
+    const expiredIds = expiredOrders.map((order) => order.id);
+
+    if (expiredIds.length === 0) {
+      await connection.commit();
+      transactionStarted = false;
+      return [];
+    }
+
+    const orderPlaceholders = expiredIds.map(() => "?").join(", ");
+    await connection.query(
+      `UPDATE swap_orders
+       SET status = 'expired'
+       WHERE status = 'pending'
+         AND id IN (${orderPlaceholders})`,
+      expiredIds,
+    );
+
+    const [linkedProducts] = await connection.query(
+      `SELECT DISTINCT product_id
+       FROM swap_order_products
+       WHERE swap_order_id IN (${orderPlaceholders})
+       ORDER BY product_id`,
+      expiredIds,
+    );
+    const productIds = linkedProducts.map((row) => row.product_id);
+
+    if (productIds.length > 0) {
+      const productPlaceholders = productIds.map(() => "?").join(", ");
+      const [products] = await connection.query(
+        `SELECT id, status
+         FROM products
+         WHERE id IN (${productPlaceholders})
+         ORDER BY id
+         FOR UPDATE`,
+        productIds,
+      );
+
+      for (const product of products) {
+        if (product.status !== "in_negotiation") continue;
+
+        const [activeOrders] = await connection.query(
+          `SELECT COUNT(*) AS total
+           FROM swap_order_products sop
+           JOIN swap_orders so ON so.id = sop.swap_order_id
+           WHERE sop.product_id = ?
+             AND so.status = 'pending'
+             AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)`,
+          [product.id],
+        );
+
+        if (Number(activeOrders[0]?.total || 0) === 0) {
+          await connection.query(
+            `UPDATE products
+             SET status = 'available'
+             WHERE id = ? AND status = 'in_negotiation'`,
+            [product.id],
+          );
+        }
+      }
+    }
+
+    await connection.commit();
+    transactionStarted = false;
+    return expiredIds;
+  } catch (err) {
+    if (transactionStarted) {
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error("Errore rollback expirePendingSwaps:", rollbackError);
+      }
+    }
+    throw err;
+  } finally {
+    connection.release();
+  }
+}
+
 // GET /api/swaps con filtri opzionali: product_id, date, from, to
 async function getSwaps(req, res) {
   try {
@@ -290,6 +384,7 @@ module.exports = {
   getSwaps,
   getSwapById,
   deleteSwap,
+  expirePendingSwaps,
   restoreProductsIfUnused,
   lockSwapParticipants,
   applySwapCashAdjustment,

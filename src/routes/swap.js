@@ -7,9 +7,24 @@ const {
   deleteSwap,
   lockSwapParticipants,
   applySwapCashAdjustment,
+  expirePendingSwaps,
 } = require("../controllers/swapController");
 
 const router = express.Router();
+
+router.use(async (req, res, next) => {
+  if (req.method !== "GET" && req.method !== "PATCH") return next();
+
+  try {
+    await expirePendingSwaps();
+    return next();
+  } catch (err) {
+    console.error("Errore nella scadenza automatica degli scambi:", err);
+    return res
+      .status(500)
+      .json({ error: "Errore durante l'aggiornamento degli scambi scaduti" });
+  }
+});
 
 router.get("/", getSwaps);
 router.get("/:id", getSwapById);
@@ -76,7 +91,11 @@ router.post("/", async (req, res) => {
     // 2. Controlla che tutti i prodotti esistano
     const placeholders = allProductIds.map(() => "?").join(", ");
     const [products] = await connection.query(
-      `SELECT id, owner_id, status FROM products WHERE id IN (${placeholders})`,
+      `SELECT id, owner_id, status
+       FROM products
+       WHERE id IN (${placeholders})
+       ORDER BY id
+       FOR UPDATE`,
       allProductIds,
     );
 
@@ -89,7 +108,7 @@ router.post("/", async (req, res) => {
 
     // 3. Controlla stato e proprietà di ogni prodotto coinvolto
     for (const product of products) {
-      if (product.status !== "available") {
+      if (!["available", "in_negotiation"].includes(product.status)) {
         await connection.rollback();
         return res.status(409).json({
           error: `Il prodotto #${product.id} non è disponibile (stato attuale: ${product.status})`,

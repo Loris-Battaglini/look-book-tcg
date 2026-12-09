@@ -440,6 +440,12 @@
         color: #d1c7b3;
       }
 
+      .status-expired {
+        border-color: #85453d;
+        background: #492824;
+        color: #ffb0a5;
+      }
+
       .grade-chip {
         border-color: #8e6d325c;
         background: #d7a94b12;
@@ -566,6 +572,14 @@
       .http-status.failure {
         border-color: #85453d;
         color: #ff9a8d;
+      }
+
+      .response-state-badge {
+        display: none;
+      }
+
+      .response-state-badge.visible {
+        display: inline-flex;
       }
 
       pre {
@@ -943,6 +957,7 @@
       <section class="panel response-panel" aria-labelledby="response-title">
         <div class="response-head">
           <h2 id="response-title">Risposta HTTP</h2>
+          <span class="badge response-state-badge" id="responseStateBadge"></span>
           <span class="http-status" id="httpStatus" aria-live="polite">
             In attesa
           </span>
@@ -960,20 +975,40 @@
       const collectionList = document.getElementById("collectionList");
       const httpStatus = document.getElementById("httpStatus");
       const responseBody = document.getElementById("responseBody");
+      const responseStateBadge = document.getElementById("responseStateBadge");
       const currencyFormatter = new Intl.NumberFormat("it-IT", {
         style: "currency",
         currency: "EUR",
       });
-      const productStatusLabels = {
+      const statusLabels = {
         available: "Disponibile",
         in_negotiation: "In trattativa",
         in_collection: "In collezione",
         completed: "Completata",
+        pending: "In attesa",
+        accepted: "Accettato",
+        rejected: "Rifiutato",
+        expired: "Scaduto",
       };
 
       function showResponse(status, payload, isSuccess) {
         httpStatus.textContent = status;
         httpStatus.className = `http-status ${isSuccess ? "success" : "failure"}`;
+        const responseStatus =
+          payload && typeof payload === "object" && !Array.isArray(payload)
+            ? payload.status
+            : null;
+        if (
+          typeof responseStatus === "string" &&
+          Object.prototype.hasOwnProperty.call(statusLabels, responseStatus)
+        ) {
+          responseStateBadge.textContent = statusLabels[responseStatus];
+          responseStateBadge.className =
+            `badge response-state-badge visible status-${responseStatus}`;
+        } else {
+          responseStateBadge.textContent = "";
+          responseStateBadge.className = "badge response-state-badge";
+        }
         responseBody.textContent =
           typeof payload === "string"
             ? payload
@@ -1075,15 +1110,19 @@
             "product-title",
             product.title || "Carta senza titolo",
           );
-          const status = ["available", "in_negotiation", "in_collection", "completed"].includes(
-            product.status,
-          )
+          const status = [
+            "available",
+            "in_negotiation",
+            "in_collection",
+            "completed",
+            "expired",
+          ].includes(product.status)
             ? product.status
             : "";
           const statusBadge = makeElement(
             "span",
             `badge ${status ? `status-${status}` : ""}`,
-            productStatusLabels[product.status] ||
+            statusLabels[product.status] ||
               product.status ||
               "Stato non disponibile",
           );

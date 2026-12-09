@@ -22,6 +22,11 @@ function getProductStatusHandler() {
   return layer.route.stack[0].handle;
 }
 
+function getExpiryMiddleware() {
+  const layer = productsRouter.stack.find((item) => !item.route);
+  return layer.handle;
+}
+
 function createMockRes() {
   return {
     statusCode: 200,
@@ -117,6 +122,37 @@ test("GET /api/products filtra le carte di un utente in collezione", async () =>
     assert.deepEqual(params, ["in_collection", 1]);
   } finally {
     queryStub.restore();
+  }
+});
+
+test("GET /api/products esegue la scadenza degli scambi prima del catalogo", async () => {
+  const connection = {
+    beginTransaction: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub().resolves([[]]),
+  };
+  const getConnectionStub = sinon
+    .stub(db, "getConnection")
+    .resolves(connection);
+  let nextCalled = false;
+
+  try {
+    await getExpiryMiddleware()(
+      { method: "GET", path: "/" },
+      createMockRes(),
+      () => {
+        nextCalled = true;
+      },
+    );
+
+    assert.equal(nextCalled, true);
+    assert.equal(connection.beginTransaction.calledOnce, true);
+    assert.equal(connection.commit.calledOnce, true);
+    assert.equal(connection.release.calledOnce, true);
+  } finally {
+    getConnectionStub.restore();
   }
 });
 

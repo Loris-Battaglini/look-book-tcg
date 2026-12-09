@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const sinon = require("sinon");
 
 const db = require("../src/db");
+const swapController = require("../src/controllers/swapController");
 const swapsRouter = require("../src/routes/swap");
 
 function getPatchHandler(router) {
@@ -52,6 +53,11 @@ function getDeleteHandler(router) {
     (l) => l.route && l.route.path === "/:id" && l.route.methods.delete,
   );
   return layer.route.stack[0].handle;
+}
+
+function getExpiryMiddleware(router) {
+  const layer = router.stack.find((item) => !item.route);
+  return layer.handle;
 }
 
 function createMockConn() {
@@ -176,6 +182,160 @@ function createAcceptanceConn(
 
   return { conn, wallets, transactions };
 }
+
+test("expirePendingSwaps scade le proposte vecchie e libera solo carte senza offerte attive", async () => {
+  const connection = createMockConn();
+  const releasedProductIds = [];
+  connection.query.callsFake(async (sql, params = []) => {
+    const queryText = String(sql);
+
+    if (queryText.includes("SELECT id") && queryText.includes("FROM swap_orders")) {
+      return [[{ id: 70 }, { id: 71 }]];
+    }
+
+    if (queryText.includes("SET status = 'expired'")) {
+      return [{ affectedRows: 2 }];
+    }
+
+    if (queryText.includes("SELECT DISTINCT product_id")) {
+      return [[{ product_id: 21 }, { product_id: 31 }]];
+    }
+
+    if (queryText.includes("FROM products") && queryText.includes("FOR UPDATE")) {
+      return [[
+        { id: 21, status: "in_negotiation" },
+        { id: 31, status: "in_negotiation" },
+      ]];
+    }
+
+    if (queryText.includes("SELECT COUNT(*) AS total")) {
+      return [[{ total: params[0] === 21 ? 0 : 1 }]];
+    }
+
+    if (
+      queryText.includes("UPDATE products") &&
+      queryText.includes("SET status = 'available'")
+    ) {
+      releasedProductIds.push(params[0]);
+      return [{ affectedRows: 1 }];
+    }
+
+    return [[]];
+  });
+  const getConnStub = sinon.stub(db, "getConnection").resolves(connection);
+
+  try {
+    const expiredIds = await swapController.expirePendingSwaps();
+    const staleOrdersQuery = connection.query.firstCall.args[0];
+    const activeOrdersQuery = connection.query
+      .getCalls()
+      .find((call) => String(call.args[0]).includes("SELECT COUNT(*) AS total"));
+
+    assert.deepEqual(expiredIds, [70, 71]);
+    assert.match(staleOrdersQuery, /status = 'pending'/);
+    assert.match(staleOrdersQuery, /created_at <= DATE_SUB\(NOW\(\), INTERVAL 3 DAY\)/);
+    assert.match(staleOrdersQuery, /FOR UPDATE/);
+    assert.match(activeOrdersQuery.args[0], /created_at > DATE_SUB\(NOW\(\), INTERVAL 3 DAY\)/);
+    assert.deepEqual(releasedProductIds, [21]);
+    assert.equal(connection.commit.calledOnce, true);
+    assert.equal(connection.rollback.called, false);
+    assert.equal(connection.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("middleware PATCH scade una proposta prima di restituire 409", async () => {
+  const expiryConnection = createMockConn();
+  expiryConnection.query.callsFake(async (sql) => {
+    const queryText = String(sql);
+    if (queryText.includes("SELECT id") && queryText.includes("FROM swap_orders")) {
+      return [[{ id: 72 }]];
+    }
+    if (queryText.includes("SELECT DISTINCT product_id")) {
+      return [[{ product_id: 22 }]];
+    }
+    if (queryText.includes("FROM products") && queryText.includes("FOR UPDATE")) {
+      return [[{ id: 22, status: "in_negotiation" }]];
+    }
+    if (queryText.includes("SELECT COUNT(*) AS total")) {
+      return [[{ total: 0 }]];
+    }
+    return [{ affectedRows: 1 }];
+  });
+
+  const patchConnection = createMockConn();
+  patchConnection.query.resolves([[
+    {
+      id: 72,
+      proposer_id: 1,
+      receiver_id: 2,
+      cash_adjustment: 0,
+      status: "expired",
+    },
+  ]]);
+
+  const getConnStub = sinon
+    .stub(db, "getConnection")
+    .onFirstCall()
+    .resolves(expiryConnection)
+    .onSecondCall()
+    .resolves(patchConnection);
+  const middleware = getExpiryMiddleware(swapsRouter);
+  const handler = getPatchHandler(swapsRouter);
+  const res = createMockRes();
+  let nextCalled = false;
+
+  try {
+    await middleware(
+      { method: "PATCH", path: "/72" },
+      res,
+      () => {
+        nextCalled = true;
+      },
+    );
+    assert.equal(nextCalled, true);
+
+    await handler(
+      {
+        params: { id: "72" },
+        body: { responder_id: 2, action: "accept" },
+      },
+      res,
+    );
+
+    assert.equal(res.statusCode, 409);
+    assert.match(res.payload.error, /stato attuale: expired/);
+    assert.equal(expiryConnection.commit.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("middleware GET /api/swaps esegue la scadenza automatica", async () => {
+  const connection = createMockConn();
+  connection.query.resolves([[]]);
+  const getConnStub = sinon.stub(db, "getConnection").resolves(connection);
+  const middleware = getExpiryMiddleware(swapsRouter);
+  let nextCalled = false;
+
+  try {
+    await middleware(
+      { method: "GET", path: "/" },
+      createMockRes(),
+      () => {
+        nextCalled = true;
+      },
+    );
+
+    assert.equal(nextCalled, true);
+    assert.equal(connection.beginTransaction.calledOnce, true);
+    assert.equal(connection.commit.calledOnce, true);
+    assert.equal(connection.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
 
 test("PATCH /api/swaps/:id restituisce 403 se responder_id e il proponente", async () => {
   const handler = getPatchHandler(swapsRouter);
@@ -617,7 +777,7 @@ test("POST /api/swaps blocca la proposta se una carta offerta non appartiene al 
   }
 });
 
-test("POST /api/swaps rifiuta carte gia in trattativa", async () => {
+test("POST /api/swaps rifiuta carte con uno stato non negoziabile", async () => {
   const handler = getPostHandler(swapsRouter);
 
   const fakeConn = {
@@ -628,7 +788,7 @@ test("POST /api/swaps rifiuta carte gia in trattativa", async () => {
     query: sinon.stub().resolves([
       [
         { id: 11, owner_id: 1, status: "available" },
-        { id: 21, owner_id: 2, status: "in_negotiation" },
+        { id: 21, owner_id: 2, status: "completed" },
       ],
     ]),
   };
@@ -750,6 +910,71 @@ test("POST /api/swaps crea la proposta (201) e porta le carte a in_negotiation",
     assert.equal(fakeConn.commit.calledOnce, true);
     assert.equal(fakeConn.rollback.called, false);
     assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("POST /api/swaps accetta proposte concorrenti sulla stessa carta", async () => {
+  const handler = getPostHandler(swapsRouter);
+  const firstProposal = createProposalConn(
+    [
+      { id: 11, owner_id: 1, status: "available" },
+      { id: 21, owner_id: 2, status: "available" },
+    ],
+    61,
+  );
+  const secondProposal = createProposalConn(
+    [
+      { id: 31, owner_id: 3, status: "available" },
+      { id: 21, owner_id: 2, status: "in_negotiation" },
+    ],
+    62,
+  );
+  const getConnStub = sinon
+    .stub(db, "getConnection")
+    .onFirstCall()
+    .resolves(firstProposal.conn)
+    .onSecondCall()
+    .resolves(secondProposal.conn);
+
+  try {
+    const firstRes = createMockRes();
+    await handler(
+      {
+        body: {
+          proposer_id: 1,
+          offered_product_ids: [11],
+          requested_product_ids: [21],
+          cash_adjustment: 0,
+        },
+      },
+      firstRes,
+    );
+
+    const secondRes = createMockRes();
+    await handler(
+      {
+        body: {
+          proposer_id: 3,
+          offered_product_ids: [31],
+          requested_product_ids: [21],
+          cash_adjustment: 0,
+        },
+      },
+      secondRes,
+    );
+
+    const secondProductLock = secondProposal.conn.query
+      .getCalls()
+      .find((call) => String(call.args[0]).includes("FROM products"));
+
+    assert.equal(firstRes.statusCode, 201);
+    assert.equal(secondRes.statusCode, 201);
+    assert.equal(firstRes.payload.status, "pending");
+    assert.equal(secondRes.payload.status, "pending");
+    assert.match(secondProductLock.args[0], /FOR UPDATE/);
+    assert.equal(secondProposal.conn.commit.calledOnce, true);
   } finally {
     getConnStub.restore();
   }

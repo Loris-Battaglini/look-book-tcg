@@ -37,14 +37,15 @@ CREATE TABLE swap_orders (
   proposer_id INT NOT NULL,
   receiver_id INT NOT NULL,
   cash_adjustment DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  status ENUM('pending', 'accepted', 'rejected', 'cancelled') DEFAULT 'pending',
+  status ENUM('pending', 'accepted', 'rejected', 'cancelled', 'expired') DEFAULT 'pending',
   message TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_swap_proposer FOREIGN KEY (proposer_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_swap_receiver FOREIGN KEY (receiver_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_swap_orders_created_at (created_at),
-  INDEX idx_swap_orders_status (status)
+  INDEX idx_swap_orders_status (status),
+  INDEX idx_swap_orders_status_created_at (status, created_at)
 );
 
 CREATE TABLE wallet_transactions (
@@ -84,3 +85,28 @@ CREATE TABLE slab_reports (
   CONSTRAINT fk_reports_user FOREIGN KEY (reporter_user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_reports_product FOREIGN KEY (existing_product_id) REFERENCES products(id) ON DELETE CASCADE
 );
+
+-- Per un database esistente, eseguire questo blocco additivo (non rilanciare il file
+-- completo, che inizia con DROP DATABASE IF EXISTS).
+USE lookbook_psa;
+
+ALTER TABLE swap_orders
+ MODIFY COLUMN status
+   ENUM('pending', 'accepted', 'rejected', 'cancelled', 'expired')
+   DEFAULT 'pending';
+
+SET @swap_status_created_index_exists = (
+ SELECT COUNT(*)
+ FROM information_schema.statistics
+ WHERE table_schema = DATABASE()
+   AND table_name = 'swap_orders'
+   AND index_name = 'idx_swap_orders_status_created_at'
+);
+SET @swap_status_created_index_sql = IF(
+ @swap_status_created_index_exists = 0,
+ 'ALTER TABLE swap_orders ADD INDEX idx_swap_orders_status_created_at (status, created_at)',
+ 'SELECT 1'
+);
+PREPARE swap_status_created_index_stmt FROM @swap_status_created_index_sql;
+EXECUTE swap_status_created_index_stmt;
+DEALLOCATE PREPARE swap_status_created_index_stmt;

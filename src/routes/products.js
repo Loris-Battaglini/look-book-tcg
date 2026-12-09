@@ -1,5 +1,6 @@
 const express = require("express");
 const db = require("../db");
+const { expirePendingSwaps } = require("../controllers/swapController");
 
 const router = express.Router();
 const { clean } = require("../utils/clean");
@@ -10,6 +11,20 @@ const productStatuses = new Set([
   "completed",
 ]);
 const manualProductStatuses = new Set(["available", "in_collection"]);
+
+router.use(async (req, res, next) => {
+  if (req.method !== "GET" || req.path !== "/") return next();
+
+  try {
+    await expirePendingSwaps();
+    return next();
+  } catch (err) {
+    console.error("Errore nella scadenza automatica degli scambi:", err);
+    return res
+      .status(500)
+      .json({ error: "Errore durante l'aggiornamento degli scambi scaduti" });
+  }
+});
 
 // GET /api/products - Carte visibili in vetrina
 router.get("/", async (req, res) => {
