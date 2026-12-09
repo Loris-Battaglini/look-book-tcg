@@ -934,6 +934,11 @@
           details.append(
             makeElement("div", "user-name", user.username || "Utente"),
             makeElement("div", "user-email", user.email || ""),
+            makeElement(
+              "div",
+              "user-email",
+              `Wallet: € ${Number(user.wallet_balance || 0).toFixed(2)}`,
+            ),
           );
           row.append(details, makeElement("span", "id-chip", `#${user.id}`));
           return row;

@@ -64,6 +64,81 @@ function createMockConn() {
   };
 }
 
+function createAcceptanceConn(cashAdjustment, balances) {
+  const wallets = new Map([
+    [1, balances[1]],
+    [2, balances[2]],
+  ]);
+  const transactions = [];
+  const conn = createMockConn();
+  conn.query.callsFake(async (sql, params = []) => {
+    const queryText = String(sql);
+
+    if (queryText.includes("FROM swap_orders") && queryText.includes("FOR UPDATE")) {
+      return [[{
+        id: 10,
+        proposer_id: 1,
+        receiver_id: 2,
+        cash_adjustment: cashAdjustment,
+        status: "pending",
+      }]];
+    }
+
+    if (queryText.includes("FROM users") && queryText.includes("FOR UPDATE")) {
+      return [[
+        { id: 1, wallet_balance: wallets.get(1) },
+        { id: 2, wallet_balance: wallets.get(2) },
+      ]];
+    }
+
+    if (
+      queryText.includes("FROM swap_order_products sop") &&
+      queryText.includes("JOIN products p") &&
+      queryText.includes("FOR UPDATE")
+    ) {
+      return [[
+        { product_id: 11, side: "offered", owner_id: 1 },
+        { product_id: 21, side: "requested", owner_id: 2 },
+      ]];
+    }
+
+    if (queryText.includes("UPDATE users") && queryText.includes("wallet_balance = wallet_balance - ?")) {
+      const [amount, userId] = params;
+      const balance = wallets.get(userId);
+      if (balance < amount) return [{ affectedRows: 0 }];
+      wallets.set(userId, Number((balance - amount).toFixed(2)));
+      return [{ affectedRows: 1 }];
+    }
+
+    if (queryText.includes("UPDATE users") && queryText.includes("wallet_balance = wallet_balance + ?")) {
+      const [amount, userId] = params;
+      wallets.set(userId, Number((wallets.get(userId) + amount).toFixed(2)));
+      return [{ affectedRows: 1 }];
+    }
+
+    if (queryText.includes("INSERT INTO wallet_transactions")) {
+      transactions.push(params);
+      return [{ affectedRows: 2 }];
+    }
+
+    if (queryText.includes("UPDATE swap_orders SET status = 'accepted'")) {
+      return [{ affectedRows: 1 }];
+    }
+
+    if (queryText.includes("SET owner_id = ?, status = 'in_collection'")) {
+      return [{ affectedRows: 1 }];
+    }
+
+    if (queryText.includes("SELECT DISTINCT sop.swap_order_id")) {
+      return [[]];
+    }
+
+    return [[]];
+  });
+
+  return { conn, wallets, transactions };
+}
+
 test("PATCH /api/swaps/:id restituisce 403 se responder_id e il proponente", async () => {
   const handler = getPatchHandler(swapsRouter);
 
@@ -77,8 +152,21 @@ test("PATCH /api/swaps/:id restituisce 403 se responder_id e il proponente", asy
 
   fakeConn.query
     .onFirstCall()
-    .resolves([[{ id: 10, proposer_id: 1, status: "pending" }]])
+    .resolves([[
+      {
+        id: 10,
+        proposer_id: 1,
+        receiver_id: 2,
+        cash_adjustment: 0,
+        status: "pending",
+      },
+    ]])
     .onSecondCall()
+    .resolves([[
+      { id: 1, wallet_balance: "0.00" },
+      { id: 2, wallet_balance: "0.00" },
+    ]])
+    .onThirdCall()
     .resolves([[{ product_id: 20, side: "requested", owner_id: 2 }]]);
 
   const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
@@ -119,26 +207,40 @@ test("PATCH /api/swaps/:id accetta la proposta e aggiorna proprieta e stati", as
   fakeConn.query
     // 1. ordine pending: proposer_id = 1
     .onFirstCall()
-    .resolves([[{ id: 10, proposer_id: 1, status: "pending" }]])
-    // 2. carte coinvolte: offered=11 (utente 1), requested=21 (utente 2)
+    .resolves([[
+      {
+        id: 10,
+        proposer_id: 1,
+        receiver_id: 2,
+        cash_adjustment: 0,
+        status: "pending",
+      },
+    ]])
+    // 2. utenti wallet bloccati
     .onSecondCall()
+    .resolves([[
+      { id: 1, wallet_balance: "0.00" },
+      { id: 2, wallet_balance: "0.00" },
+    ]])
+    // 3. carte coinvolte bloccate: offered=11, requested=21
+    .onThirdCall()
     .resolves([
       [
         { product_id: 11, side: "offered", owner_id: 1 },
         { product_id: 21, side: "requested", owner_id: 2 },
       ],
     ])
-    // 3. UPDATE swap_orders SET status = 'accepted'
-    .onThirdCall()
-    .resolves([{ affectedRows: 1 }])
-    // 4. UPDATE products offered -> responderId (2)
+    // 4. UPDATE swap_orders SET status = 'accepted'
     .onCall(3)
     .resolves([{ affectedRows: 1 }])
-    // 5. UPDATE products requested -> proposer_id (1)
+    // 5. UPDATE products offered -> responderId (2)
     .onCall(4)
     .resolves([{ affectedRows: 1 }])
-    // 6. SELECT conflictingSwaps
+    // 6. UPDATE products requested -> proposer_id (1)
     .onCall(5)
+    .resolves([{ affectedRows: 1 }])
+    // 7. SELECT conflictingSwaps
+    .onCall(6)
     .resolves([[]]);
 
   const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
@@ -157,6 +259,132 @@ test("PATCH /api/swaps/:id accetta la proposta e aggiorna proprieta e stati", as
     assert.equal(fakeConn.commit.calledOnce, true);
     assert.equal(fakeConn.rollback.called, false);
     assert.equal(fakeConn.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("PATCH /api/swaps/:id con conguaglio positivo trasferisce wallet dal proponente al ricevente", async () => {
+  const handler = getPatchHandler(swapsRouter);
+  const { conn, wallets, transactions } = createAcceptanceConn(15.5, {
+    1: 100,
+    2: 20,
+  });
+  const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
+  const res = createMockRes();
+
+  try {
+    await handler(
+      { params: { id: "10" }, body: { responder_id: 2, action: "accept" } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(wallets.get(1), 84.5);
+    assert.equal(wallets.get(2), 35.5);
+    assert.deepEqual(transactions, [[1, 10, 15.5, 2, 10, 15.5]]);
+    assert.equal(conn.commit.calledOnce, true);
+    assert.equal(conn.rollback.called, false);
+
+    const lockQueries = conn.query
+      .getCalls()
+      .map((call) => String(call.args[0]))
+      .filter((sql) => /FOR UPDATE/i.test(sql));
+    assert.equal(lockQueries.length, 3);
+    assert.match(lockQueries[0], /FROM swap_orders/i);
+    assert.match(lockQueries[1], /FROM users/i);
+    assert.match(lockQueries[2], /JOIN products p/i);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("PATCH /api/swaps/:id con conguaglio negativo trasferisce wallet dal ricevente al proponente", async () => {
+  const handler = getPatchHandler(swapsRouter);
+  const { conn, wallets, transactions } = createAcceptanceConn(-12, {
+    1: 5,
+    2: 40,
+  });
+  const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
+  const res = createMockRes();
+
+  try {
+    await handler(
+      { params: { id: "10" }, body: { responder_id: 2, action: "accept" } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(wallets.get(1), 17);
+    assert.equal(wallets.get(2), 28);
+    assert.deepEqual(transactions, [[2, 10, 12, 1, 10, 12]]);
+    assert.equal(conn.commit.calledOnce, true);
+    assert.equal(conn.rollback.called, false);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("PATCH /api/swaps/:id rifiuta l'accettazione con saldo insufficiente e annulla la transazione", async () => {
+  const handler = getPatchHandler(swapsRouter);
+  const { conn, wallets, transactions } = createAcceptanceConn(15, {
+    1: 10,
+    2: 20,
+  });
+  const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
+  const res = createMockRes();
+
+  try {
+    await handler(
+      { params: { id: "10" }, body: { responder_id: 2, action: "accept" } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 409);
+    assert.deepEqual(res.payload, {
+      error: "Saldo wallet insufficiente per completare il conguaglio",
+    });
+    assert.equal(wallets.get(1), 10);
+    assert.equal(wallets.get(2), 20);
+    assert.deepEqual(transactions, []);
+    assert.equal(
+      conn.query
+        .getCalls()
+        .some((call) =>
+          /UPDATE products|UPDATE swap_orders SET status = 'accepted'/i.test(
+            String(call.args[0]),
+          ),
+        ),
+      false,
+    );
+    assert.equal(conn.rollback.calledOnce, true);
+    assert.equal(conn.commit.called, false);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("PATCH /api/swaps/:id senza conguaglio accetta senza movimenti wallet", async () => {
+  const handler = getPatchHandler(swapsRouter);
+  const { conn, wallets, transactions } = createAcceptanceConn(0, {
+    1: 10,
+    2: 20,
+  });
+  const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
+  const res = createMockRes();
+
+  try {
+    await handler(
+      { params: { id: "10" }, body: { responder_id: 2, action: "accept" } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(wallets.get(1), 10);
+    assert.equal(wallets.get(2), 20);
+    assert.deepEqual(transactions, []);
+    assert.equal(conn.commit.calledOnce, true);
+    assert.equal(conn.rollback.called, false);
   } finally {
     getConnStub.restore();
   }
@@ -907,15 +1135,27 @@ test("PATCH /api/swaps/:id accept chiude proposte in conflitto e ripristina cart
     query: sinon.stub().callsFake(async (sql, params) => {
       const queryText = String(sql);
 
-      if (
-        queryText.includes("SELECT id, proposer_id, status FROM swap_orders")
-      ) {
-        return [[{ id: 10, proposer_id: 1, status: "pending" }]];
+      if (queryText.includes("FROM swap_orders") && queryText.includes("FOR UPDATE")) {
+        return [[{
+          id: 10,
+          proposer_id: 1,
+          receiver_id: 2,
+          cash_adjustment: 0,
+          status: "pending",
+        }]];
+      }
+
+      if (queryText.includes("FROM users") && queryText.includes("FOR UPDATE")) {
+        return [[
+          { id: 1, wallet_balance: "0.00" },
+          { id: 2, wallet_balance: "0.00" },
+        ]];
       }
 
       if (
         queryText.includes("FROM swap_order_products sop") &&
-        queryText.includes("JOIN products p")
+        queryText.includes("JOIN products p") &&
+        queryText.includes("FOR UPDATE")
       ) {
         return [
           [
@@ -1028,15 +1268,27 @@ test("PATCH /api/swaps/:id accept non riporta ad available una carta esterna anc
     query: sinon.stub().callsFake(async (sql) => {
       const queryText = String(sql);
 
-      if (
-        queryText.includes("SELECT id, proposer_id, status FROM swap_orders")
-      ) {
-        return [[{ id: 10, proposer_id: 1, status: "pending" }]];
+      if (queryText.includes("FROM swap_orders") && queryText.includes("FOR UPDATE")) {
+        return [[{
+          id: 10,
+          proposer_id: 1,
+          receiver_id: 2,
+          cash_adjustment: 0,
+          status: "pending",
+        }]];
+      }
+
+      if (queryText.includes("FROM users") && queryText.includes("FOR UPDATE")) {
+        return [[
+          { id: 1, wallet_balance: "0.00" },
+          { id: 2, wallet_balance: "0.00" },
+        ]];
       }
 
       if (
         queryText.includes("FROM swap_order_products sop") &&
-        queryText.includes("JOIN products p")
+        queryText.includes("JOIN products p") &&
+        queryText.includes("FOR UPDATE")
       ) {
         return [
           [

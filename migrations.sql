@@ -7,6 +7,7 @@ CREATE TABLE users (
   id INT AUTO_INCREMENT PRIMARY KEY,
   username VARCHAR(50) NOT NULL UNIQUE,
   email VARCHAR(120) NOT NULL UNIQUE,
+  wallet_balance DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -35,7 +36,7 @@ CREATE TABLE swap_orders (
   id INT AUTO_INCREMENT PRIMARY KEY,
   proposer_id INT NOT NULL,
   receiver_id INT NOT NULL,
-  cash_adjustment DECIMAL(10,2) DEFAULT 0.00,
+  cash_adjustment DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   status ENUM('pending', 'accepted', 'rejected', 'cancelled') DEFAULT 'pending',
   message TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -44,6 +45,19 @@ CREATE TABLE swap_orders (
   CONSTRAINT fk_swap_receiver FOREIGN KEY (receiver_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_swap_orders_created_at (created_at),
   INDEX idx_swap_orders_status (status)
+);
+
+CREATE TABLE wallet_transactions (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  swap_order_id INT NOT NULL,
+  amount DECIMAL(10,2) NOT NULL,
+  direction ENUM('debit', 'credit') NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_wallet_transactions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_wallet_transactions_swap FOREIGN KEY (swap_order_id) REFERENCES swap_orders(id) ON DELETE CASCADE,
+  INDEX idx_wallet_transactions_user_id (user_id),
+  INDEX idx_wallet_transactions_swap_order_id (swap_order_id)
 );
 
 -- 4. Carte coinvolte in uno scambio ('offered' = offerte da chi propone, 'requested' = richieste al ricevente)

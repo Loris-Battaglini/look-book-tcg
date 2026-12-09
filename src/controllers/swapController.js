@@ -11,6 +11,74 @@ function isValidDateString(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim());
 }
 
+async function lockSwapParticipants(connection, proposerId, receiverId) {
+  const userIds = [...new Set([proposerId, receiverId])].sort((a, b) => a - b);
+  const placeholders = userIds.map(() => "?").join(", ");
+  const [users] = await connection.query(
+    `SELECT id, wallet_balance
+     FROM users
+     WHERE id IN (${placeholders})
+     ORDER BY id
+     FOR UPDATE`,
+    userIds,
+  );
+
+  if (users.length !== userIds.length) {
+    throw new Error("Utenti dello scambio non trovati durante il blocco wallet");
+  }
+
+  return users;
+}
+
+async function applySwapCashAdjustment(connection, order, users) {
+  const adjustmentCents = Math.round(Number(order.cash_adjustment || 0) * 100);
+  if (!Number.isSafeInteger(adjustmentCents)) {
+    throw new Error("Conguaglio dello scambio non valido");
+  }
+  if (adjustmentCents === 0) return true;
+
+  const amountCents = Math.abs(adjustmentCents);
+  const payerId =
+    adjustmentCents > 0 ? order.proposer_id : order.receiver_id;
+  const recipientId =
+    adjustmentCents > 0 ? order.receiver_id : order.proposer_id;
+  const payer = users.find((user) => user.id === payerId);
+  if (!payer) {
+    throw new Error("Pagante dello scambio non trovato durante il blocco wallet");
+  }
+
+  const payerBalanceCents = Math.round(Number(payer.wallet_balance) * 100);
+  if (!Number.isSafeInteger(payerBalanceCents) || payerBalanceCents < amountCents) {
+    return false;
+  }
+
+  const amount = amountCents / 100;
+  const [debit] = await connection.query(
+    `UPDATE users
+     SET wallet_balance = wallet_balance - ?
+     WHERE id = ? AND wallet_balance >= ?`,
+    [amount, payerId, amount],
+  );
+  if (debit.affectedRows !== 1) return false;
+
+  const [credit] = await connection.query(
+    "UPDATE users SET wallet_balance = wallet_balance + ? WHERE id = ?",
+    [amount, recipientId],
+  );
+  if (credit.affectedRows !== 1) {
+    throw new Error("Ricevente dello scambio non trovato durante il credito wallet");
+  }
+
+  await connection.query(
+    `INSERT INTO wallet_transactions
+      (user_id, swap_order_id, amount, direction)
+     VALUES (?, ?, ?, 'debit'), (?, ?, ?, 'credit')`,
+    [payerId, order.id, amount, recipientId, order.id, amount],
+  );
+
+  return true;
+}
+
 async function restoreProductsIfUnused(conn, productIds) {
   for (const productId of productIds) {
     const [pendingOthers] = await conn.query(
@@ -223,6 +291,8 @@ module.exports = {
   getSwapById,
   deleteSwap,
   restoreProductsIfUnused,
+  lockSwapParticipants,
+  applySwapCashAdjustment,
 };
 // GET /api/swaps/:id - Dettaglio singolo ordine di scambio
 async function getSwapById(req, res) {

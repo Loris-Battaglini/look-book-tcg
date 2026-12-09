@@ -5,6 +5,8 @@ const {
   getSwaps,
   getSwapById,
   deleteSwap,
+  lockSwapParticipants,
+  applySwapCashAdjustment,
 } = require("../controllers/swapController");
 
 const router = express.Router();
@@ -186,7 +188,10 @@ router.patch("/:id", async (req, res) => {
 
     // 1. Recupera la proposta di scambio
     const [orders] = await connection.query(
-      "SELECT id, proposer_id, status FROM swap_orders WHERE id = ?",
+      `SELECT id, proposer_id, receiver_id, cash_adjustment, status
+       FROM swap_orders
+       WHERE id = ?
+       ${action === "accept" ? "FOR UPDATE" : ""}`,
       [swapId],
     );
 
@@ -204,12 +209,22 @@ router.patch("/:id", async (req, res) => {
       });
     }
 
-    // 2. Recupera le carte collegate alla proposta
+    const lockedUsers =
+      action === "accept"
+        ? await lockSwapParticipants(
+            connection,
+            order.proposer_id,
+            order.receiver_id,
+          )
+        : null;
+
+    // 2. Recupera e, in accettazione, blocca le carte collegate alla proposta
     const [items] = await connection.query(
       `SELECT sop.product_id, sop.side, p.owner_id
        FROM swap_order_products sop
        JOIN products p ON p.id = sop.product_id
-       WHERE sop.swap_order_id = ?`,
+       WHERE sop.swap_order_id = ?
+       ${action === "accept" ? "ORDER BY p.id FOR UPDATE" : ""}`,
       [swapId],
     );
 
@@ -229,6 +244,20 @@ router.patch("/:id", async (req, res) => {
       return res.status(403).json({
         error: "Non sei autorizzato a gestire questa proposta di scambio",
       });
+    }
+
+    if (action === "accept") {
+      const walletSettled = await applySwapCashAdjustment(
+        connection,
+        order,
+        lockedUsers,
+      );
+      if (!walletSettled) {
+        await connection.rollback();
+        return res.status(409).json({
+          error: "Saldo wallet insufficiente per completare il conguaglio",
+        });
+      }
     }
 
     // 3. Caso RIFIUTO ('reject')

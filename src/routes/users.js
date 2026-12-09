@@ -8,7 +8,7 @@ const { clean } = require("../utils/clean");
 router.get("/", async (req, res) => {
   try {
     const [rows] = await db.query(
-      "SELECT id, username, email, created_at FROM users ORDER BY id DESC",
+      "SELECT id, username, email, wallet_balance, created_at FROM users ORDER BY id DESC",
     );
     res.json(rows);
   } catch (err) {
