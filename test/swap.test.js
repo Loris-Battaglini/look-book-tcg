@@ -138,6 +138,31 @@ function createProposalConn(products, swapOrderId = 42) {
   return { conn, insertedItems };
 }
 
+function createPostValidationConn({
+  users = [{ id: 1 }],
+  products = [],
+  failAfterValidation,
+} = {}) {
+  const conn = createMockConn();
+  conn.query.callsFake(async (sql) => {
+    const queryText = String(sql);
+
+    if (queryText.includes("FROM users")) return [users];
+    if (queryText.includes("FROM products")) return [products];
+    if (failAfterValidation) throw failAfterValidation;
+    return [[]];
+  });
+  return conn;
+}
+
+function createPatchOrderConn(orders) {
+  const conn = createMockConn();
+  conn.query.callsFake(async (sql) =>
+    String(sql).includes("FROM swap_orders") ? [orders] : [[]],
+  );
+  return conn;
+}
+
 function createAcceptanceConn(
   cashAdjustment,
   balances,
@@ -497,95 +522,33 @@ test("middleware GET /api/swaps esegue la scadenza automatica", async () => {
 
 test("PATCH /api/swaps/:id restituisce 403 se responder_id e il proponente", async () => {
   const handler = getPatchHandler(swapsRouter);
-
-  const fakeConn = createMockConn();
-
-  fakeConn.query
-    .onFirstCall()
-    .resolves([[
-      {
-        id: 10,
-        proposer_id: 1,
-        receiver_id: 2,
-        cash_adjustment: 0,
-        status: "pending",
-      },
-    ]])
-    .onSecondCall()
-    .resolves([[
-      { id: 1, wallet_balance: "0.00" },
-      { id: 2, wallet_balance: "0.00" },
-    ]])
-    .onThirdCall()
-    .resolves([[{ product_id: 20, side: "requested", owner_id: 2 }]]);
-
   const req = {
     params: { id: "10" },
     body: { responder_id: 1, action: "accept" },
   };
-  const res = await invokeWithDbConnections(handler, req, fakeConn);
+  const { conn } = createAcceptanceConn(0, { 1: 0, 2: 0 });
+  const res = await invokeWithDbConnections(handler, req, conn);
 
   assert.equal(res.statusCode, 403);
   assert.equal(
     res.payload.error,
     "Non sei autorizzato a gestire questa proposta di scambio",
   );
-  assertRolledBack(fakeConn);
+  assertRolledBack(conn);
 });
 
 test("PATCH /api/swaps/:id accetta la proposta e aggiorna proprieta e stati", async () => {
   const handler = getPatchHandler(swapsRouter);
-
-  const fakeConn = createMockConn();
-
-  fakeConn.query
-    // 1. ordine pending: proposer_id = 1
-    .onFirstCall()
-    .resolves([[
-      {
-        id: 10,
-        proposer_id: 1,
-        receiver_id: 2,
-        cash_adjustment: 0,
-        status: "pending",
-      },
-    ]])
-    // 2. utenti wallet bloccati
-    .onSecondCall()
-    .resolves([[
-      { id: 1, wallet_balance: "0.00" },
-      { id: 2, wallet_balance: "0.00" },
-    ]])
-    // 3. carte coinvolte bloccate: offered=11, requested=21
-    .onThirdCall()
-    .resolves([
-      [
-        { product_id: 11, side: "offered", owner_id: 1 },
-        { product_id: 21, side: "requested", owner_id: 2 },
-      ],
-    ])
-    // 4. UPDATE swap_orders SET status = 'accepted'
-    .onCall(3)
-    .resolves([{ affectedRows: 1 }])
-    // 5. UPDATE products offered -> responderId (2)
-    .onCall(4)
-    .resolves([{ affectedRows: 1 }])
-    // 6. UPDATE products requested -> proposer_id (1)
-    .onCall(5)
-    .resolves([{ affectedRows: 1 }])
-    // 7. SELECT conflictingSwaps
-    .onCall(6)
-    .resolves([[]]);
-
   const req = {
     params: { id: "10" },
     body: { responder_id: 2, action: "accept" },
   };
-  const res = await invokeWithDbConnections(handler, req, fakeConn);
+  const { conn } = createAcceptanceConn(0, { 1: 0, 2: 0 });
+  const res = await invokeWithDbConnections(handler, req, conn);
 
   assert.equal(res.statusCode, 200);
   assert.equal(res.payload.status, "accepted");
-  assertCommitted(fakeConn);
+  assertCommitted(conn);
 });
 
 test("PATCH /api/swaps/:id con conguaglio positivo trasferisce wallet dal proponente al ricevente", async () => {
@@ -741,82 +704,52 @@ test("POST /api/swaps rifiuta la richiesta se mancano campi obbligatori", async 
 
 test("POST /api/swaps blocca la proposta se una carta offerta non appartiene al proponente", async () => {
   const handler = getPostHandler(swapsRouter);
-
-  const fakeConn = {
-    beginTransaction: sinon.stub().resolves(),
-    rollback: sinon.stub().resolves(),
-    commit: sinon.stub().resolves(),
-    release: sinon.stub(),
-    query: sinon.stub().resolves([
-      [
-        { id: 11, owner_id: 2, status: "available" }, // appartiene a 2, non a 1
-        { id: 21, owner_id: 2, status: "available" },
-      ],
-    ]),
-  };
-
-  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
-
-  const req = {
-    body: {
-      proposer_id: 1,
-      offered_product_ids: [11],
-      requested_product_ids: [21],
-      cash_adjustment: 0,
+  const fakeConn = createPostValidationConn({
+    products: [
+      { id: 11, owner_id: 2, status: "available" },
+      { id: 21, owner_id: 2, status: "available" },
+    ],
+  });
+  const res = await invokeWithDbConnections(
+    handler,
+    {
+      body: {
+        proposer_id: 1,
+        offered_product_ids: [11],
+        requested_product_ids: [21],
+        cash_adjustment: 0,
+      },
     },
-  };
-  const res = createMockRes();
+    fakeConn,
+  );
 
-  try {
-    await handler(req, res);
-
-    assert.ok(res.statusCode >= 400 && res.statusCode < 500);
-    assert.equal(fakeConn.rollback.calledOnce, true);
-    assert.equal(fakeConn.commit.called, false);
-    assert.equal(fakeConn.release.calledOnce, true);
-  } finally {
-    getConnStub.restore();
-  }
+  assert.ok(res.statusCode >= 400 && res.statusCode < 500);
+  assertRolledBack(fakeConn);
 });
 
 test("POST /api/swaps rifiuta carte con uno stato non negoziabile", async () => {
   const handler = getPostHandler(swapsRouter);
-
-  const fakeConn = {
-    beginTransaction: sinon.stub().resolves(),
-    rollback: sinon.stub().resolves(),
-    commit: sinon.stub().resolves(),
-    release: sinon.stub(),
-    query: sinon.stub().resolves([
-      [
-        { id: 11, owner_id: 1, status: "available" },
-        { id: 21, owner_id: 2, status: "completed" },
-      ],
-    ]),
-  };
-
-  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
-
-  const req = {
-    body: {
-      proposer_id: 1,
-      offered_product_ids: [11],
-      requested_product_ids: [21],
-      cash_adjustment: 0,
+  const fakeConn = createPostValidationConn({
+    products: [
+      { id: 11, owner_id: 1, status: "available" },
+      { id: 21, owner_id: 2, status: "completed" },
+    ],
+  });
+  const res = await invokeWithDbConnections(
+    handler,
+    {
+      body: {
+        proposer_id: 1,
+        offered_product_ids: [11],
+        requested_product_ids: [21],
+        cash_adjustment: 0,
+      },
     },
-  };
-  const res = createMockRes();
+    fakeConn,
+  );
 
-  try {
-    await handler(req, res);
-
-    assert.equal(res.statusCode, 409);
-    assert.equal(fakeConn.rollback.calledOnce, true);
-    assert.equal(fakeConn.commit.called, false);
-    assert.equal(fakeConn.release.calledOnce, true);
-  } finally {
-    getConnStub.restore();
-  }
+  assert.equal(res.statusCode, 409);
+  assertRolledBack(fakeConn);
 });
 
 test("POST /api/swaps crea la proposta (201) e porta le carte a in_negotiation", async () => {
@@ -1136,97 +1069,50 @@ test("PATCH rifiuta una proposta di acquisto diretto e ripristina la carta richi
 
 test("PATCH /api/swaps/:id rifiuta la modifica se ordine non e in stato pending", async () => {
   const handler = getPatchHandler(swapsRouter);
+  const fakeConn = createPatchOrderConn([
+    { id: 10, proposer_id: 1, status: "accepted" },
+  ]);
+  const res = await invokeWithDbConnections(
+    handler,
+    {
+      params: { id: "10" },
+      body: { responder_id: 2, action: "accept" },
+    },
+    fakeConn,
+  );
 
-  const fakeConn = {
-    beginTransaction: sinon.stub().resolves(),
-    rollback: sinon.stub().resolves(),
-    commit: sinon.stub().resolves(),
-    release: sinon.stub(),
-    query: sinon.stub().callsFake(async (sql) => {
-      const queryText = String(sql);
-
-      if (queryText.includes("FROM swap_orders")) {
-        return [[{ id: 10, proposer_id: 1, status: "accepted" }]];
-      }
-
-      return [[]];
-    }),
-  };
-
-  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
-
-  const req = {
-    params: { id: "10" },
-    body: { responder_id: 2, action: "accept" },
-  };
-  const res = createMockRes();
-
-  try {
-    await handler(req, res);
-
-    assert.ok(
-      res.statusCode >= 400 && res.statusCode < 500,
-      `Atteso status 4xx per ordine non pending, ricevuto ${res.statusCode}`,
-    );
-    assert.equal(fakeConn.rollback.calledOnce, true);
-    assert.equal(fakeConn.commit.called, false);
-    assert.equal(fakeConn.release.calledOnce, true);
-  } finally {
-    getConnStub.restore();
-  }
+  assert.ok(
+    res.statusCode >= 400 && res.statusCode < 500,
+    `Atteso status 4xx per ordine non pending, ricevuto ${res.statusCode}`,
+  );
+  assertRolledBack(fakeConn);
 });
 
 test("POST /api/swaps esegue rollback e release in caso di errore SQL", async () => {
   const handler = getPostHandler(swapsRouter);
-
-  const fakeConn = {
-    beginTransaction: sinon.stub().resolves(),
-    rollback: sinon.stub().resolves(),
-    commit: sinon.stub().resolves(),
-    release: sinon.stub(),
-    query: sinon.stub().callsFake(async (sql) => {
-      const queryText = String(sql);
-
-      if (queryText.includes("FROM users")) {
-        return [[{ id: 1 }]];
-      }
-
-      if (queryText.includes("FROM products")) {
-        return [
-          [
-            { id: 11, owner_id: 1, status: "available" },
-            { id: 21, owner_id: 2, status: "available" },
-          ],
-        ];
-      }
-
-      throw new Error("Errore SQL simulato in POST /api/swaps");
-    }),
-  };
-
-  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
-
-  const req = {
-    body: {
-      proposer_id: 1,
-      offered_product_ids: [11],
-      requested_product_ids: [21],
-      cash_adjustment: 0,
-      message: "Offerta di scambio",
+  const fakeConn = createPostValidationConn({
+    products: [
+      { id: 11, owner_id: 1, status: "available" },
+      { id: 21, owner_id: 2, status: "available" },
+    ],
+    failAfterValidation: new Error("Errore SQL simulato in POST /api/swaps"),
+  });
+  const res = await invokeWithDbConnections(
+    handler,
+    {
+      body: {
+        proposer_id: 1,
+        offered_product_ids: [11],
+        requested_product_ids: [21],
+        cash_adjustment: 0,
+        message: "Offerta di scambio",
+      },
     },
-  };
-  const res = createMockRes();
+    fakeConn,
+  );
 
-  try {
-    await handler(req, res);
-
-    assert.equal(res.statusCode, 500);
-    assert.equal(fakeConn.rollback.calledOnce, true);
-    assert.equal(fakeConn.commit.called, false);
-    assert.equal(fakeConn.release.calledOnce, true);
-  } finally {
-    getConnStub.restore();
-  }
+  assert.equal(res.statusCode, 500);
+  assertRolledBack(fakeConn);
 });
 
 test("GET /api/swaps raggruppa offered_products e requested_products per ordine", async () => {
@@ -1371,175 +1257,89 @@ test("GET /api/swaps restituisce 500 se db.query lancia un errore", async () => 
 });
 test("POST /api/swaps restituisce 404 se il proponente non esiste", async () => {
   const handler = getPostHandler(swapsRouter);
-
-  const fakeConn = {
-    beginTransaction: sinon.stub().resolves(),
-    rollback: sinon.stub().resolves(),
-    commit: sinon.stub().resolves(),
-    release: sinon.stub(),
-    query: sinon.stub().resolves([[]]), // nessun utente trovato in users
-  };
-
-  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
-
-  const req = {
-    body: {
-      proposer_id: 999,
-      offered_product_ids: [11],
-      requested_product_ids: [21],
-      cash_adjustment: 0,
+  const fakeConn = createPostValidationConn({ users: [] });
+  const res = await invokeWithDbConnections(
+    handler,
+    {
+      body: {
+        proposer_id: 999,
+        offered_product_ids: [11],
+        requested_product_ids: [21],
+        cash_adjustment: 0,
+      },
     },
-  };
-  const res = createMockRes();
+    fakeConn,
+  );
 
-  try {
-    await handler(req, res);
-
-    assert.equal(res.statusCode, 404);
-    assert.equal(fakeConn.rollback.calledOnce, true);
-    assert.equal(fakeConn.commit.called, false);
-    assert.equal(fakeConn.release.calledOnce, true);
-  } finally {
-    getConnStub.restore();
-  }
+  assert.equal(res.statusCode, 404);
+  assertRolledBack(fakeConn);
 });
+
 test("POST /api/swaps restituisce 404 se il proponente non esiste", async () => {
   const handler = getPostHandler(swapsRouter);
-
-  const fakeConn = {
-    beginTransaction: sinon.stub().resolves(),
-    rollback: sinon.stub().resolves(),
-    commit: sinon.stub().resolves(),
-    release: sinon.stub(),
-    query: sinon.stub().callsFake(async (sql) => {
-      const queryText = String(sql);
-
-      if (queryText.includes("FROM users")) {
-        return [[]];
-      }
-
-      return [[]];
-    }),
-  };
-
-  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
-
-  const req = {
-    body: {
-      proposer_id: 999,
-      offered_product_ids: [11],
-      requested_product_ids: [21],
-      cash_adjustment: 0,
+  const fakeConn = createPostValidationConn({ users: [] });
+  const res = await invokeWithDbConnections(
+    handler,
+    {
+      body: {
+        proposer_id: 999,
+        offered_product_ids: [11],
+        requested_product_ids: [21],
+        cash_adjustment: 0,
+      },
     },
-  };
-  const res = createMockRes();
+    fakeConn,
+  );
 
-  try {
-    await handler(req, res);
-
-    assert.equal(res.statusCode, 404);
-    assert.deepEqual(res.payload, {
-      error: "Utente proponente non trovato",
-    });
-    assert.equal(fakeConn.rollback.calledOnce, true);
-    assert.equal(fakeConn.commit.called, false);
-    assert.equal(fakeConn.release.calledOnce, true);
-  } finally {
-    getConnStub.restore();
-  }
+  assert.equal(res.statusCode, 404);
+  assert.deepEqual(res.payload, {
+    error: "Utente proponente non trovato",
+  });
+  assertRolledBack(fakeConn);
 });
 
 test("POST /api/swaps restituisce 404 se una carta selezionata non esiste", async () => {
   const handler = getPostHandler(swapsRouter);
-
-  const fakeConn = {
-    beginTransaction: sinon.stub().resolves(),
-    rollback: sinon.stub().resolves(),
-    commit: sinon.stub().resolves(),
-    release: sinon.stub(),
-    query: sinon.stub().callsFake(async (sql) => {
-      const queryText = String(sql);
-
-      if (queryText.includes("FROM users")) {
-        return [[{ id: 1 }]];
-      }
-
-      if (queryText.includes("FROM products")) {
-        // Richieste 2 carte (11 e 21), ma ne esiste solo 1
-        return [[{ id: 11, owner_id: 1, status: "available" }]];
-      }
-
-      return [[]];
-    }),
-  };
-
-  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
-
-  const req = {
-    body: {
-      proposer_id: 1,
-      offered_product_ids: [11],
-      requested_product_ids: [21],
-      cash_adjustment: 0,
+  const fakeConn = createPostValidationConn({
+    products: [{ id: 11, owner_id: 1, status: "available" }],
+  });
+  const res = await invokeWithDbConnections(
+    handler,
+    {
+      body: {
+        proposer_id: 1,
+        offered_product_ids: [11],
+        requested_product_ids: [21],
+        cash_adjustment: 0,
+      },
     },
-  };
-  const res = createMockRes();
+    fakeConn,
+  );
 
-  try {
-    await handler(req, res);
-
-    assert.equal(res.statusCode, 404);
-    assert.deepEqual(res.payload, {
-      error: "Uno o più prodotti selezionati non esistono",
-    });
-    assert.equal(fakeConn.rollback.calledOnce, true);
-    assert.equal(fakeConn.commit.called, false);
-    assert.equal(fakeConn.release.calledOnce, true);
-  } finally {
-    getConnStub.restore();
-  }
+  assert.equal(res.statusCode, 404);
+  assert.deepEqual(res.payload, {
+    error: "Uno o più prodotti selezionati non esistono",
+  });
+  assertRolledBack(fakeConn);
 });
 
 test("PATCH /api/swaps/:id restituisce 404 se la proposta non esiste", async () => {
   const handler = getPatchHandler(swapsRouter);
+  const fakeConn = createPatchOrderConn([]);
+  const res = await invokeWithDbConnections(
+    handler,
+    {
+      params: { id: "999" },
+      body: { responder_id: 2, action: "accept" },
+    },
+    fakeConn,
+  );
 
-  const fakeConn = {
-    beginTransaction: sinon.stub().resolves(),
-    rollback: sinon.stub().resolves(),
-    commit: sinon.stub().resolves(),
-    release: sinon.stub(),
-    query: sinon.stub().callsFake(async (sql) => {
-      const queryText = String(sql);
-
-      if (queryText.includes("FROM swap_orders")) {
-        return [[]];
-      }
-
-      return [[]];
-    }),
-  };
-
-  const getConnStub = sinon.stub(db, "getConnection").resolves(fakeConn);
-
-  const req = {
-    params: { id: "999" },
-    body: { responder_id: 2, action: "accept" },
-  };
-  const res = createMockRes();
-
-  try {
-    await handler(req, res);
-
-    assert.equal(res.statusCode, 404);
-    assert.deepEqual(res.payload, {
-      error: "Proposta di scambio non trovata",
-    });
-    assert.equal(fakeConn.rollback.calledOnce, true);
-    assert.equal(fakeConn.commit.called, false);
-    assert.equal(fakeConn.release.calledOnce, true);
-  } finally {
-    getConnStub.restore();
-  }
+  assert.equal(res.statusCode, 404);
+  assert.deepEqual(res.payload, {
+    error: "Proposta di scambio non trovata",
+  });
+  assertRolledBack(fakeConn);
 });
 test("PATCH /api/swaps/:id accept chiude proposte in conflitto e ripristina carte esterne libere", async () => {
   const handler = getPatchHandler(swapsRouter);
