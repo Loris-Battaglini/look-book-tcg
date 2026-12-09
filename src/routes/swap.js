@@ -254,7 +254,7 @@ router.patch("/:id", async (req, res) => {
       `SELECT id, proposer_id, receiver_id, cash_adjustment, status
        FROM swap_orders
        WHERE id = ?
-       ${action === "accept" ? "FOR UPDATE" : ""}`,
+       FOR UPDATE`,
       [swapId],
     );
 

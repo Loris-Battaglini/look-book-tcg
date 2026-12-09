@@ -11,6 +11,29 @@ function isValidDateString(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim());
 }
 
+async function getSwapProducts(orderIds) {
+  const placeholders = orderIds.map(() => "?").join(", ");
+  const [items] = await db.query(
+    `
+    SELECT
+      sop.swap_order_id,
+      sop.side,
+      p.id AS product_id,
+      p.title,
+      p.grading_company,
+      p.grade,
+      p.cert_number,
+      p.estimated_value,
+      p.owner_id
+    FROM swap_order_products sop
+    JOIN products p ON p.id = sop.product_id
+    WHERE sop.swap_order_id IN (${placeholders})
+    `,
+    orderIds,
+  );
+  return items;
+}
+
 async function lockSwapParticipants(connection, proposerId, receiverId) {
   const userIds = [...new Set([proposerId, receiverId])].sort((a, b) => a - b);
   const placeholders = userIds.map(() => "?").join(", ");
@@ -286,26 +309,7 @@ async function getSwaps(req, res) {
     }
 
     const orderIds = orders.map((o) => o.id);
-    const placeholders = orderIds.map(() => "?").join(", ");
-
-    const [items] = await db.query(
-      `
-      SELECT
-        sop.swap_order_id,
-        sop.side,
-        p.id AS product_id,
-        p.title,
-        p.grading_company,
-        p.grade,
-        p.cert_number,
-        p.estimated_value,
-        p.owner_id
-      FROM swap_order_products sop
-      JOIN products p ON p.id = sop.product_id
-      WHERE sop.swap_order_id IN (${placeholders})
-      `,
-      orderIds,
-    );
+    const items = await getSwapProducts(orderIds);
 
     const grouped = orders.map((order) => ({
       ...order,
@@ -460,24 +464,7 @@ async function getSwapById(req, res) {
       return res.status(404).json({ error: "Proposta di scambio non trovata" });
     }
 
-    const [items] = await db.query(
-      `
-      SELECT
-        sop.swap_order_id,
-        sop.side,
-        p.id AS product_id,
-        p.title,
-        p.grading_company,
-        p.grade,
-        p.cert_number,
-        p.estimated_value,
-        p.owner_id
-      FROM swap_order_products sop
-      JOIN products p ON p.id = sop.product_id
-      WHERE sop.swap_order_id = ?
-      `,
-      [swapId],
-    );
+    const items = await getSwapProducts([swapId]);
 
     const order = orders[0];
     return res.status(200).json({

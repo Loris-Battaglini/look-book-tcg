@@ -171,6 +171,11 @@ function createAcceptanceConn(
     { product_id: 21, side: "requested", owner_id: 2 },
   ],
   swapOrderId = 10,
+  {
+    conflictingOrders = [],
+    conflictingProducts = [],
+    activePendingCount = 0,
+  } = {},
 ) {
   const wallets = new Map(
     Object.entries(balances).map(([id, balance]) => [Number(id), balance]),
@@ -229,54 +234,7 @@ function createAcceptanceConn(
       return [{ affectedRows: 1 }];
     }
 
-    if (queryText.includes("SET owner_id = ?, status = 'in_collection'")) {
-      return [{ affectedRows: 1 }];
-    }
-
-    if (queryText.includes("SELECT DISTINCT sop.swap_order_id")) {
-      return [[]];
-    }
-
-    return [[]];
-  });
-
-  return { conn, wallets, transactions };
-}
-
-function createConflictAcceptanceConn(activePendingCount) {
-  const conn = createMockConn();
-  conn.query.callsFake(async (sql) => {
-    const queryText = String(sql);
-
-    if (queryText.includes("FROM swap_orders") && queryText.includes("FOR UPDATE")) {
-      return [[{
-        id: 10,
-        proposer_id: 1,
-        receiver_id: 2,
-        cash_adjustment: 0,
-        status: "pending",
-      }]];
-    }
-
-    if (queryText.includes("FROM users") && queryText.includes("FOR UPDATE")) {
-      return [[
-        { id: 1, wallet_balance: "0.00" },
-        { id: 2, wallet_balance: "0.00" },
-      ]];
-    }
-
-    if (
-      queryText.includes("FROM swap_order_products sop") &&
-      queryText.includes("JOIN products p") &&
-      queryText.includes("FOR UPDATE")
-    ) {
-      return [[
-        { product_id: 11, side: "offered", owner_id: 1 },
-        { product_id: 21, side: "requested", owner_id: 2 },
-      ]];
-    }
-
-    if (queryText.includes("UPDATE swap_orders SET status = 'accepted'")) {
+    if (queryText.includes("UPDATE swap_orders") && queryText.includes("SET status = 'rejected'")) {
       return [{ affectedRows: 1 }];
     }
 
@@ -285,21 +243,11 @@ function createConflictAcceptanceConn(activePendingCount) {
     }
 
     if (queryText.includes("SELECT DISTINCT sop.swap_order_id")) {
-      return [[{ swap_order_id: 20 }]];
+      return [conflictingOrders];
     }
 
-    if (
-      queryText.includes("UPDATE swap_orders") &&
-      queryText.includes("SET status = 'rejected'")
-    ) {
-      return [{ affectedRows: 1 }];
-    }
-
-    if (
-      queryText.includes("SELECT DISTINCT product_id") &&
-      queryText.includes("FROM swap_order_products")
-    ) {
-      return [[{ product_id: 11 }, { product_id: 31 }]];
+    if (queryText.includes("SELECT DISTINCT product_id")) {
+      return [conflictingProducts];
     }
 
     if (queryText.includes("SELECT COUNT(*) AS total")) {
@@ -313,7 +261,7 @@ function createConflictAcceptanceConn(activePendingCount) {
     return [[]];
   });
 
-  return conn;
+  return { conn, wallets, transactions };
 }
 
 function createRejectionConn({
@@ -660,6 +608,7 @@ test("PATCH /api/swaps/:id rifiuta la proposta e riporta ad available le carte s
 
   assert.equal(res.statusCode, 200);
   assert.equal(res.payload.status, "rejected");
+  assert.match(fakeConn.query.firstCall.args[0], /FOR UPDATE/);
   assert.equal(
     fakeConn.query
       .getCalls()
@@ -1343,7 +1292,16 @@ test("PATCH /api/swaps/:id restituisce 404 se la proposta non esiste", async () 
 });
 test("PATCH /api/swaps/:id accept chiude proposte in conflitto e ripristina carte esterne libere", async () => {
   const handler = getPatchHandler(swapsRouter);
-  const fakeConn = createConflictAcceptanceConn(0);
+  const { conn: fakeConn } = createAcceptanceConn(
+    0,
+    { 1: 0, 2: 0 },
+    undefined,
+    10,
+    {
+      conflictingOrders: [{ swap_order_id: 20 }],
+      conflictingProducts: [{ product_id: 11 }, { product_id: 31 }],
+    },
+  );
 
   await withDbConnections([fakeConn], async () => {
     const res = createMockRes();
@@ -1379,7 +1337,17 @@ test("PATCH /api/swaps/:id accept chiude proposte in conflitto e ripristina cart
 
 test("PATCH /api/swaps/:id accept non riporta ad available una carta esterna ancora pending", async () => {
   const handler = getPatchHandler(swapsRouter);
-  const fakeConn = createConflictAcceptanceConn(1);
+  const { conn: fakeConn } = createAcceptanceConn(
+    0,
+    { 1: 0, 2: 0 },
+    undefined,
+    10,
+    {
+      conflictingOrders: [{ swap_order_id: 20 }],
+      conflictingProducts: [{ product_id: 11 }, { product_id: 31 }],
+      activePendingCount: 1,
+    },
+  );
 
   await withDbConnections([fakeConn], async () => {
     const res = createMockRes();
