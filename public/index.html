@@ -278,7 +278,9 @@
       .user-list,
       .product-list,
       .collection-list,
-      .slab-intake-list {
+      .slab-intake-list,
+      .charity-list,
+      .donation-list {
         display: grid;
         gap: 0.55rem;
       }
@@ -441,6 +443,12 @@
         color: #d1c7b3;
       }
 
+      .status-donated {
+        border-color: #8e6d32;
+        background: #3b2e18;
+        color: var(--gold-bright);
+      }
+
       .status-expired {
         border-color: #85453d;
         background: #492824;
@@ -493,6 +501,47 @@
         border: 1px solid #ffffff0d;
         border-radius: 9px;
         background: var(--surface-raised);
+      }
+
+      .charity-card,
+      .donation-card {
+        min-width: 0;
+        padding: 0.75rem;
+        border: 1px solid #ffffff0d;
+        border-radius: 9px;
+        background: var(--surface-raised);
+      }
+
+      .charity-card h4,
+      .donation-card h4 {
+        margin: 0;
+        overflow-wrap: anywhere;
+        font-size: 0.86rem;
+      }
+
+      .charity-mission,
+      .donation-meta,
+      .donation-note {
+        margin: 0.35rem 0 0;
+        color: var(--muted);
+        font-size: 0.76rem;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+
+      .feedback-success {
+        color: var(--green);
+      }
+
+      .feedback-error {
+        color: var(--red);
+      }
+
+      .donation-card-heading {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.6rem;
       }
 
       .slab-intake-photo,
@@ -868,6 +917,125 @@
             </div>
           </section>
 
+          <section class="panel" aria-labelledby="donations-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="donations-title">Donazioni &amp; Impatto Sociale</h2>
+                <p>
+                  Dona una slab a un progetto partner e consulta lo storico delle
+                  iniziative.
+                </p>
+              </div>
+            </div>
+
+            <div class="data-block">
+              <div class="subheading">
+                <h3>Onlus / Progetti Partner</h3>
+                <span class="count" id="charityCount">0</span>
+              </div>
+              <div class="form-actions">
+                <button class="secondary" id="loadCharities" type="button">
+                  Carica progetti partner
+                </button>
+              </div>
+              <div class="charity-list" id="charityList">
+                <div class="empty-state">Carica le iniziative partner.</div>
+              </div>
+            </div>
+
+            <div class="data-block">
+              <h3>Dona una tua Slab</h3>
+              <form id="createDonationForm">
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="donationDonorId">ID donatore</label>
+                    <input
+                      id="donationDonorId"
+                      type="number"
+                      min="1"
+                      required
+                      placeholder="Es. 1"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="donationProductId">Carta da donare</label>
+                    <select id="donationProductId" required>
+                      <option value="">Carica prima le carte del donatore</option>
+                    </select>
+                  </div>
+                  <div class="field full">
+                    <label for="donationCharityId">Progetto destinatario</label>
+                    <select id="donationCharityId" required>
+                      <option value="">Carica prima i progetti partner</option>
+                    </select>
+                  </div>
+                  <div class="field full">
+                    <label for="donationDedicationNote">
+                      Dedica <span class="hint">(facoltativa)</span>
+                    </label>
+                    <textarea
+                      id="donationDedicationNote"
+                      maxlength="500"
+                      placeholder="Un messaggio per i bambini che riceveranno la slab"
+                    ></textarea>
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <button
+                    class="secondary"
+                    id="loadDonationProducts"
+                    type="button"
+                  >
+                    Carica carte donabili
+                  </button>
+                  <button type="submit">Dona slab</button>
+                </div>
+                <p class="footnote" id="donationFeedback" aria-live="polite">
+                  Seleziona una carta donabile e un progetto partner.
+                </p>
+              </form>
+            </div>
+
+            <div class="data-block">
+              <div class="subheading">
+                <h3>Storico Slab Donate</h3>
+                <span class="count" id="donationCount">0</span>
+              </div>
+              <form id="donationHistoryFilterForm">
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="donationHistoryDonorId">Filtra per donatore</label>
+                    <input
+                      id="donationHistoryDonorId"
+                      type="number"
+                      min="1"
+                      placeholder="ID donatore"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="donationHistoryCharityId">Filtra per progetto</label>
+                    <select id="donationHistoryCharityId">
+                      <option value="">Tutti i progetti</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <button type="submit">Carica storico</button>
+                  <button
+                    class="secondary"
+                    id="clearDonationHistoryFilters"
+                    type="button"
+                  >
+                    Azzera filtri
+                  </button>
+                </div>
+              </form>
+              <div class="donation-list" id="donationHistoryList">
+                <div class="empty-state">Carica lo storico delle donazioni.</div>
+              </div>
+            </div>
+          </section>
+
           <section class="panel" aria-labelledby="list-swaps-title">
             <div class="panel-heading">
               <div>
@@ -1106,6 +1274,7 @@
       const userList = document.getElementById("userList");
       const productList = document.getElementById("productList");
       const collectionList = document.getElementById("collectionList");
+      let partnerCharities = [];
       const httpStatus = document.getElementById("httpStatus");
       const responseBody = document.getElementById("responseBody");
       const responseStateBadge = document.getElementById("responseStateBadge");
@@ -1118,6 +1287,7 @@
         in_negotiation: "In trattativa",
         in_collection: "In collezione",
         completed: "Completata",
+        donated: "Donata",
         pending: "In attesa",
         accepted: "Accettato",
         rejected: "Rifiutato",
@@ -1254,6 +1424,7 @@
             "in_negotiation",
             "in_collection",
             "completed",
+            "donated",
             "expired",
           ].includes(product.status)
             ? product.status
@@ -1571,6 +1742,280 @@
         );
       }
 
+      function populateCharitySelect(select, placeholder) {
+        const previousValue = select.value;
+        const options = [makeElement("option", "", placeholder)];
+        options[0].value = "";
+        for (const charity of partnerCharities) {
+          const option = makeElement(
+            "option",
+            "",
+            charity.name || `Progetto #${charity.id}`,
+          );
+          option.value = String(charity.id);
+          options.push(option);
+        }
+        select.replaceChildren(...options);
+        if (partnerCharities.some((charity) => String(charity.id) === previousValue)) {
+          select.value = previousValue;
+        }
+      }
+
+      function renderCharities(charities) {
+        document.getElementById("charityCount").textContent = String(
+          charities.length,
+        );
+        const container = document.getElementById("charityList");
+        if (!charities.length) {
+          renderEmpty(container, "Nessuna iniziativa partner attiva trovata.");
+          return;
+        }
+
+        const cards = charities.map((charity) => {
+          const card = makeElement("article", "charity-card");
+          card.append(
+            makeElement("h4", "", charity.name || "Progetto partner"),
+            makeElement(
+              "p",
+              "charity-mission",
+              charity.mission || "Missione non specificata.",
+            ),
+          );
+          if (charity.city) {
+            card.append(makeElement("p", "donation-meta", charity.city));
+          }
+          return card;
+        });
+        container.replaceChildren(...cards);
+      }
+
+      async function refreshCharities(displayResponse = true) {
+        const result = await requestApi("/api/charities", { displayResponse });
+        if (!result?.ok) {
+          if (!displayResponse) {
+            showResponse(
+              "Caricamento progetti partner non riuscito",
+              result?.payload ?? { error: "Richiesta non riuscita" },
+              false,
+            );
+          }
+          return false;
+        }
+
+        partnerCharities = Array.isArray(result.payload) ? result.payload : [];
+        renderCharities(partnerCharities);
+        populateCharitySelect(
+          document.getElementById("donationCharityId"),
+          "Seleziona un progetto partner",
+        );
+        populateCharitySelect(
+          document.getElementById("donationHistoryCharityId"),
+          "Tutti i progetti",
+        );
+        return true;
+      }
+
+      function formatDonationDate(value) {
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) {
+          return value ? String(value) : "Data non disponibile";
+        }
+        return new Intl.DateTimeFormat("it-IT", {
+          dateStyle: "medium",
+          timeStyle: "short",
+        }).format(date);
+      }
+
+      function renderDonationHistory(donations) {
+        document.getElementById("donationCount").textContent = String(
+          donations.length,
+        );
+        const container = document.getElementById("donationHistoryList");
+        if (!donations.length) {
+          renderEmpty(container, "Nessuna donazione trovata.");
+          return;
+        }
+
+        const cards = donations.map((donation) => {
+          const card = makeElement("article", "donation-card");
+          const heading = makeElement("div", "donation-card-heading");
+          heading.append(
+            makeElement(
+              "h4",
+              "",
+              donation.product_title || `Carta #${donation.product_id}`,
+            ),
+            makeElement(
+              "span",
+              "badge status-donated",
+              statusLabels[donation.status] || "Donata",
+            ),
+          );
+          const productDetails = [
+            `Carta #${donation.product_id}`,
+            donation.grading_company,
+            donation.grade !== undefined && donation.grade !== null
+              ? `Grade ${donation.grade}`
+              : null,
+            donation.cert_number ? `Cert. ${donation.cert_number}` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          card.append(
+            heading,
+            makeElement(
+              "p",
+              "donation-meta",
+              `Donatore: ${donation.donor_username || `utente #${donation.donor_id}`} · ` +
+                `Progetto: ${donation.charity_name || `#${donation.charity_id}`}`,
+            ),
+            makeElement("p", "donation-meta", productDetails),
+            makeElement(
+              "p",
+              "donation-meta",
+              formatDonationDate(donation.created_at),
+            ),
+          );
+          if (donation.dedication_note) {
+            card.append(
+              makeElement("p", "donation-note", `Dedica: ${donation.dedication_note}`),
+            );
+          }
+          return card;
+        });
+        container.replaceChildren(...cards);
+      }
+
+      async function refreshDonationHistory(displayResponse = true) {
+        const params = new URLSearchParams();
+        const donorValue = document
+          .getElementById("donationHistoryDonorId")
+          .value.trim();
+        const charityValue = document
+          .getElementById("donationHistoryCharityId")
+          .value.trim();
+        try {
+          if (donorValue) {
+            params.set(
+              "donor_id",
+              String(requiredId(donorValue, "ID donatore")),
+            );
+          }
+          if (charityValue) {
+            params.set(
+              "charity_id",
+              String(requiredId(charityValue, "ID progetto partner")),
+            );
+          }
+        } catch (error) {
+          showLocalError(error);
+          return false;
+        }
+
+        const query = params.toString();
+        const result = await requestApi(
+          `/api/donations${query ? `?${query}` : ""}`,
+          { displayResponse },
+        );
+        if (!result?.ok) {
+          if (!displayResponse) {
+            showResponse(
+              "Caricamento storico donazioni non riuscito",
+              result?.payload ?? { error: "Richiesta non riuscita" },
+              false,
+            );
+          }
+          return false;
+        }
+
+        renderDonationHistory(Array.isArray(result.payload) ? result.payload : []);
+        return true;
+      }
+
+      async function refreshDonationProducts(displayResponse = false) {
+        const select = document.getElementById("donationProductId");
+        const donorValue = document
+          .getElementById("donationDonorId")
+          .value.trim();
+        if (!donorValue) {
+          const option = makeElement("option", "", "Inserisci l'ID del donatore");
+          option.value = "";
+          select.replaceChildren(option);
+          return false;
+        }
+
+        let donorId;
+        try {
+          donorId = requiredId(donorValue, "ID donatore");
+        } catch (error) {
+          const option = makeElement("option", "", "ID donatore non valido");
+          option.value = "";
+          select.replaceChildren(option);
+          showLocalError(error);
+          return false;
+        }
+
+        const ownerParams = new URLSearchParams({ owner_id: String(donorId) });
+        const [catalogResult, collectionResult] = await Promise.all([
+          requestApi(`/api/products?${ownerParams}`, { displayResponse }),
+          requestApi(`/api/products?${ownerParams}&status=in_collection`, {
+            displayResponse: false,
+          }),
+        ]);
+        if (!catalogResult?.ok || !collectionResult?.ok) {
+          const failedResult = !catalogResult?.ok
+            ? catalogResult
+            : collectionResult;
+          showResponse(
+            "Caricamento carte donabili non riuscito",
+            failedResult?.payload ?? { error: "Richiesta non riuscita" },
+            false,
+          );
+          return false;
+        }
+
+        const products = [
+          ...(Array.isArray(catalogResult.payload) ? catalogResult.payload : []),
+          ...(Array.isArray(collectionResult.payload)
+            ? collectionResult.payload
+            : []),
+        ].filter(
+          (product) =>
+            Number(product.owner_id) === donorId &&
+            ["available", "in_collection"].includes(product.status),
+        );
+        const previousProductId = select.value;
+        const options = [
+          makeElement(
+            "option",
+            "",
+            products.length
+              ? "Seleziona una carta donabile"
+              : "Nessuna carta donabile trovata",
+          ),
+        ];
+        options[0].value = "";
+        for (const product of products) {
+          const grade =
+            product.grade !== undefined && product.grade !== null
+              ? ` · grade ${product.grade}`
+              : "";
+          const option = makeElement(
+            "option",
+            "",
+            `${product.title || "Carta senza titolo"} (#${product.id}) · ` +
+              `${statusLabels[product.status] || product.status}${grade}`,
+          );
+          option.value = String(product.id);
+          options.push(option);
+        }
+        select.replaceChildren(...options);
+        if (products.some((product) => String(product.id) === previousProductId)) {
+          select.value = previousProductId;
+        }
+        return true;
+      }
+
       async function refreshSlabs(displayResponse = true, resetStatus = false) {
         const ownerValue = document.getElementById("slabOwnerId").value.trim();
         if (!ownerValue) return;
@@ -1617,6 +2062,98 @@
           error instanceof Error ? error.message : "Dati non validi.";
         showResponse("Validazione locale", { error: message }, false);
       }
+
+      document
+        .getElementById("loadCharities")
+        .addEventListener("click", async () => {
+          await refreshCharities();
+        });
+
+      document
+        .getElementById("donationDonorId")
+        .addEventListener("change", async () => {
+          await refreshDonationProducts();
+        });
+
+      document
+        .getElementById("loadDonationProducts")
+        .addEventListener("click", async () => {
+          await refreshDonationProducts(true);
+        });
+
+      document
+        .getElementById("createDonationForm")
+        .addEventListener("submit", async (event) => {
+          event.preventDefault();
+          try {
+            const donorId = requiredId(
+              document.getElementById("donationDonorId").value,
+              "ID donatore",
+            );
+            const productId = requiredId(
+              document.getElementById("donationProductId").value,
+              "ID carta",
+            );
+            const charityId = requiredId(
+              document.getElementById("donationCharityId").value,
+              "ID progetto partner",
+            );
+            const dedicationNote = document
+              .getElementById("donationDedicationNote")
+              .value.trim();
+            const feedback = document.getElementById("donationFeedback");
+            feedback.textContent = "Invio della donazione in corso...";
+            feedback.className = "footnote";
+            const result = await requestApi("/api/donations", {
+              method: "POST",
+              body: {
+                donor_id: donorId,
+                product_id: productId,
+                charity_id: charityId,
+                dedication_note: dedicationNote || null,
+              },
+            });
+            if (result?.ok) {
+              feedback.textContent =
+                `Donazione registrata: la carta #${productId} è stata donata.`;
+              feedback.className = "footnote feedback-success";
+              document.getElementById("donationDedicationNote").value = "";
+              await refreshDonationHistory(false);
+              await refreshDonationProducts(false);
+            } else {
+              const errorMessage =
+                result?.payload &&
+                typeof result.payload === "object" &&
+                !Array.isArray(result.payload)
+                  ? result.payload.error
+                  : null;
+              feedback.textContent =
+                errorMessage ||
+                "Donazione non completata. Controlla la risposta HTTP.";
+              feedback.className = "footnote feedback-error";
+            }
+          } catch (error) {
+            const feedback = document.getElementById("donationFeedback");
+            feedback.textContent =
+              error instanceof Error ? error.message : "Dati della donazione non validi.";
+            feedback.className = "footnote feedback-error";
+            showLocalError(error);
+          }
+        });
+
+      document
+        .getElementById("donationHistoryFilterForm")
+        .addEventListener("submit", async (event) => {
+          event.preventDefault();
+          await refreshDonationHistory();
+        });
+
+      document
+        .getElementById("clearDonationHistoryFilters")
+        .addEventListener("click", async () => {
+          document.getElementById("donationHistoryFilterForm").reset();
+          await refreshDonationHistory();
+        });
 
       document.getElementById("loadUsers").addEventListener("click", async () => {
         const result = await requestApi("/api/users");
