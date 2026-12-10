@@ -1378,7 +1378,7 @@
             );
             const photoInput = makeElement("input");
             photoInput.type = "file";
-            photoInput.accept = "image/jpeg,image/png,image/webp";
+            photoInput.accept = "image/*";
             photoInput.dataset.slabPhoto = "true";
             photoLabel.append(photoInput);
             photoField.append(photoLabel);
@@ -1405,7 +1405,6 @@
             actionItems.push(["confirm", "Conferma codice"]);
           }
           if (intake.status === "ready") {
-            const publishFields = makeElement("div", "field-grid");
             const priceField = makeElement("div", "field");
             const priceLabel = makeElement(
               "label",
@@ -1421,32 +1420,18 @@
             priceInput.dataset.slabPrice = "true";
             priceLabel.append(priceInput);
             priceField.append(priceLabel);
-
-            const statusField = makeElement("div", "field");
-            const statusLabel = makeElement("label", "", "Destinazione");
-            const statusSelect = makeElement("select");
-            statusSelect.dataset.slabDestination = "true";
-            for (const [value, label] of [
-              ["in_collection", "Collezione (non in scambio)"],
-              ["available", "Vetrina (disponibile allo scambio)"],
-            ]) {
-              const option = makeElement("option", "", label);
-              option.value = value;
-              statusSelect.append(option);
-            }
-            statusLabel.append(statusSelect);
-            statusField.append(statusLabel);
-            publishFields.append(priceField, statusField);
-            card.append(publishFields);
+            card.append(priceField);
             actionItems.push(
               ["estimate", "Stima prezzo"],
-              ["publish", "Pubblica carta"],
+              ["publish", "Pubblica in Collezione", "in_collection"],
+              ["publish", "Pubblica in Vetrina", "available"],
             );
           }
-          for (const [action, label] of actionItems) {
+          for (const [action, label, productStatus] of actionItems) {
             const button = makeElement("button", "secondary", label);
             button.type = "button";
             button.dataset.slabAction = action;
+            if (productStatus) button.dataset.productStatus = productStatus;
             actions.append(button);
           }
           card.append(actions);
@@ -1586,15 +1571,19 @@
         );
       }
 
-      async function refreshSlabs() {
+      async function refreshSlabs(displayResponse = true, resetStatus = false) {
         const ownerValue = document.getElementById("slabOwnerId").value.trim();
         if (!ownerValue) return;
         try {
           const ownerId = requiredId(ownerValue, "ID proprietario");
           const params = new URLSearchParams({ owner_id: String(ownerId) });
-          const status = document.getElementById("slabStatusFilter").value;
+          const statusFilter = document.getElementById("slabStatusFilter");
+          if (resetStatus) statusFilter.value = "";
+          const status = statusFilter.value;
           if (status) params.set("status", status);
-          const result = await requestApi(`/api/slabs?${params}`);
+          const result = await requestApi(`/api/slabs?${params}`, {
+            displayResponse,
+          });
           if (result?.ok) {
             renderSlabIntakes(Array.isArray(result.payload) ? result.payload : []);
           }
@@ -1678,7 +1667,7 @@
         .getElementById("slabFilterForm")
         .addEventListener("submit", async (event) => {
           event.preventDefault();
-          await refreshSlabs();
+          await refreshSlabs(false, true);
         });
 
       document
@@ -1730,6 +1719,9 @@
               const fileInput = card.querySelector("input[data-slab-photo]");
               const file = fileInput.files?.[0];
               if (!file) throw new Error("Seleziona prima una foto della slab.");
+              if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+                throw new Error("Usa una foto JPEG, PNG o WebP.");
+              }
               const formData = new FormData();
               formData.append("owner_id", String(ownerId));
               formData.append("photo", file);
@@ -1737,7 +1729,7 @@
                 method: "POST",
                 formData,
               });
-              if (result?.ok) await refreshSlabs();
+              if (result?.ok) await refreshSlabs(false, true);
               return;
             }
             if (button.dataset.slabAction === "confirm") {
@@ -1748,7 +1740,7 @@
                 method: "PATCH",
                 body: { owner_id: ownerId, cert_number: certNumber },
               });
-              if (result?.ok) await refreshSlabs();
+              if (result?.ok) await refreshSlabs(false, true);
               return;
             }
             if (button.dataset.slabAction === "estimate") {
@@ -1759,20 +1751,47 @@
               if (result?.ok) {
                 const estimate = card.querySelector(".slab-estimate");
                 const payload = result.payload;
-                estimate.textContent =
-                  payload.averagePrice === null
-                    ? `Stima non disponibile · ${payload.message || payload.mode}`
-                    : `Media ${currencyFormatter.format(payload.averagePrice)} · ` +
-                      `range ${currencyFormatter.format(payload.minPrice)}–` +
-                      `${currencyFormatter.format(payload.maxPrice)} · ${payload.source}`;
+                const averagePrice =
+                  payload.averagePrice ??
+                  payload.average_price ??
+                  payload.estimated_price ??
+                  payload.estimatedPrice;
+                const numericAveragePrice =
+                  averagePrice === null || averagePrice === undefined
+                    ? NaN
+                    : Number(averagePrice);
+                const minPrice = payload.minPrice ?? payload.min_price;
+                const maxPrice = payload.maxPrice ?? payload.max_price;
+                const sampleSize = payload.sample_size ?? payload.sampleCount ?? 0;
+                const isFallback = payload.fallback === true;
+                const estimateKind = isFallback
+                  ? "Fallback/riferimento interno (non media di mercato)"
+                  : payload.source === "internal_completed_sales"
+                    ? "Media da vendite concluse"
+                    : "Stima da provider configurato";
+                const estimateDetails = [
+                  Number.isFinite(numericAveragePrice)
+                    ? `Prezzo medio ${currencyFormatter.format(numericAveragePrice)}`
+                    : "Prezzo non disponibile",
+                  minPrice != null && maxPrice != null
+                    ? `range ${currencyFormatter.format(Number(minPrice))}–${currencyFormatter.format(Number(maxPrice))}`
+                    : null,
+                  `Fonte: ${payload.source || "non specificata"}`,
+                  `Campioni: ${sampleSize}`,
+                  `Metodo: ${estimateKind}`,
+                  payload.formula ? `Formula: ${payload.formula}` : null,
+                  payload.message || null,
+                ].filter(Boolean);
+                estimate.textContent = estimateDetails.join(" · ");
                 estimate.hidden = false;
                 const priceInput = card.querySelector("input[data-slab-price]");
                 if (
                   priceInput &&
                   !priceInput.value &&
-                  payload.averagePrice !== null
+                  Number.isFinite(numericAveragePrice) &&
+                  numericAveragePrice > 0
                 ) {
-                  priceInput.value = String(payload.averagePrice);
+                  priceInput.value = String(numericAveragePrice);
                 }
               }
               return;
@@ -1781,9 +1800,13 @@
               const estimatedValue = card
                 .querySelector("input[data-slab-price]")
                 .value.trim();
+              const status = button.dataset.productStatus;
+              if (!["available", "in_collection"].includes(status)) {
+                throw new Error("Seleziona una destinazione valida.");
+              }
               const body = {
                 owner_id: ownerId,
-                status: card.querySelector("select[data-slab-destination]").value,
+                status,
               };
               if (estimatedValue) body.estimated_value = Number(estimatedValue);
               const result = await requestApi(`/api/slabs/${slabId}/publish`, {
@@ -1791,7 +1814,7 @@
                 body,
               });
               if (result?.ok) {
-                await refreshSlabs();
+                await refreshSlabs(false, true);
                 await refreshCatalog();
               }
             }
