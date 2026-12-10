@@ -137,12 +137,15 @@ Le proposte possono includere un messaggio e un conguaglio (`cash_adjustment`). 
 ```text
 ├── migrations.sql
 ├── public/                         # Console web servita da Express
+│   ├── index.html
+│   ├── styles.css
+│   └── js/                         # Moduli UI catalogo, slab, donazioni, scambi e utility
 ├── src/
 │   ├── app.js                       # App Express, static files e mounting route
 │   ├── db.js                        # Pool MySQL e configurazione DB_*
-│   ├── controllers/                 # Logica slab, scambi e donazioni
+│   ├── controllers/                 # Handler HTTP per prodotti, slab, scambi e donazioni
 │   ├── routes/                      # Endpoint utenti, prodotti, slab, scambi, donazioni
-│   ├── services/                    # OCR slab e stima prezzo
+│   ├── services/                    # Normalizzazione prodotti, OCR slab e stima prezzo
 │   └── utils/clean.js               # Normalizzazione input condivisa
 ├── test/                            # Suite Node.js con Sinon
 ├── uploads/slabs/                   # File runtime ignorati da Git
