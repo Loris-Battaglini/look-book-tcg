@@ -9,6 +9,7 @@ const productStatuses = new Set([
   "in_negotiation",
   "in_collection",
   "completed",
+  "donated",
 ]);
 const manualProductStatuses = new Set(["available", "in_collection"]);
 

@@ -280,16 +280,21 @@ test("photo upload stores recognition as unconfirmed and removes the new file on
   const failedQuery = sinon.stub().rejects(new Error("database unavailable"));
   const failedController = createController(failedQuery, { removeUpload });
   const failedRes = createResponse();
-  await failedController.uploadPhoto(
-    {
-      params: { id: "8" },
-      body: { owner_id: "3" },
-      file: { path: "C:\\uploads\\failed.jpg", filename: "failed.jpg" },
-    },
-    failedRes,
-  );
-  assert.equal(failedRes.statusCode, 500);
-  sinon.assert.calledOnceWithExactly(removeUpload, "C:\\uploads\\failed.jpg");
+  const errorLogStub = sinon.stub(console, "error");
+  try {
+    await failedController.uploadPhoto(
+      {
+        params: { id: "8" },
+        body: { owner_id: "3" },
+        file: { path: "C:\\uploads\\failed.jpg", filename: "failed.jpg" },
+      },
+      failedRes,
+    );
+    assert.equal(failedRes.statusCode, 500);
+    sinon.assert.calledOnceWithExactly(removeUpload, "C:\\uploads\\failed.jpg");
+  } finally {
+    errorLogStub.restore();
+  }
 });
 
 test("certificate confirmation and price endpoint require an owned, ready intake", async () => {

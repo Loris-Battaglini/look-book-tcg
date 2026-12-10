@@ -1,144 +1,156 @@
 # LookBook TCG
 
-API RESTful per la gestione di scambi di carte collezionabili (Trading Card Game) tra utenti, sviluppata con **Node.js**, **Express** e **MySQL**.
+Applicazione web e API REST per il collezionismo di carte TCG gradate (slab). LookBook organizza profili e catalogo, facilita gli scambi tra collezionisti, presenta stime di prezzo con provenienza esplicita e include un flusso di donazione a progetti partner. La gestione dei certificati e le segnalazioni anti-fake supportano la catalogazione, ma non costituiscono una verifica esterna dell'autenticità.
 
-## Funzionalità principali
+## Funzionalità
 
-- **Gestione Utenti (`/api/users`)**: registrazione, consultazione e gestione dei profili utente.
-- **Gestione Carte / Prodotti (`/api/products`)**: inserimento, aggiornamento e consultazione delle carte con attributi di gradazione (`grading_company`, `grade`, `cert_number`), valore stimato e stato (`available`, `in_negotiation`, `in_collection`).
-- **Ordini di Scambio (`/api/swaps`)**:
-  - Creazione di proposte di scambio multi-carta con eventuale conguaglio (`cash_adjustment`) e messaggio (`message`), con blocco automatico delle carte coinvolte (`in_negotiation`).
-  - Accettazione o rifiuto delle proposte (`PATCH /api/swaps/:id`) in transazione ACID, con trasferimento di proprietà delle carte, chiusura automatica delle proposte in conflitto e ripristino dello stato `available` per le carte non più impegnate.
-  - Consultazione completa degli scambi (`GET /api/swaps`) con filtri per carta (`product_id`), data singola (`date`) e intervallo temporale (`from`, `to`), oltre al dettaglio singolo (`GET /api/swaps/:id`).
-  - Cancellazione sicura (`DELETE /api/swaps/:id`) degli ordini in stato `pending` con ripristino delle carte libere.
-- **Intake slab (`/api/slabs`)**: bozze separate dalla vetrina di scambio, upload locale di foto, riconoscimento opzionale del certificato con conferma manuale e stima basata su vendite interne o provider configurabile.
+- **Utenti e catalogo:** profili con username, email e saldo wallet; prodotti con titolo, set, ente e voto di gradazione, certificato, foto, valore stimato e stato.
+- **Ciclo slab (`slab_intakes`):** creazione bozza, upload foto locale, riconoscimento OCR opzionale, conferma/correzione manuale del codice e pubblicazione transazionale in Collezione (`in_collection`) o Vetrina (`available`). Le bozze non sono prodotti scambiabili.
+- **Stima trasparente:** usa lo storico interno dei prodotti completati (`final_value`) e le caratteristiche `title`, `set_name`, `grading_company` e `grade`; può adattare campioni affini, consultare un provider iniettato e ricorrere a un fallback euristico marcato esplicitamente. Non viene effettuato scraping né sono necessarie chiamate esterne.
+- **Scambi:** proposte multi-carta, messaggio e conguaglio, transazioni atomiche, controlli di proprietà e anti-doppio-impegno. Le proposte `pending` scadono dopo 72 ore e le carte passano tra `available`, `in_negotiation` e `in_collection` secondo il flusso.
+- **Donazioni e impatto sociale:** donazione di una slab a un progetto partner attivo, con dedica facoltativa; la transazione imposta il prodotto a `donated` e impedisce una seconda donazione dello stesso prodotto.
 
-## Stack tecnologico
+## Stack e requisiti
 
-- **Runtime**: Node.js
-- **Framework web**: Express
-- **Database**: MySQL (`mysql2/promise`)
-- **Test**: `node:test`, `node:assert`, `Sinon.js`
+- Node.js 18 o superiore
+- MySQL 8 o superiore
+- Express 5, `mysql2/promise`, Multer
+- Test con `node:test`, `node:assert/strict` e Sinon
+- Facoltativo: Tesseract OCR installato localmente per il riconoscimento dalla foto
 
-## Requisiti
+## Avvio locale
 
-- Node.js (v18 o superiore)
-- MySQL Server (v8.0 o superiore)
+1. Installa le dipendenze:
 
-## Installazione e setup
-
-1. Clona il repository e installa le dipendenze:
-
-   ```bash
-   git clone <URL_DEL_REPOSITORY>
-   cd look-book-tcg
+   ```sh
    npm install
    ```
 
-2. Configura il file `.env` con i parametri di connessione MySQL e il nome del database:
+2. Crea `.env` nella root. Esempio senza credenziali reali:
 
    ```env
+   DB_HOST=localhost
+   DB_USER=root
+   DB_PASSWORD=la_tua_password_locale
    DB_NAME=lookbook_psa
+   PORT=3000
+   # Facoltativo: percorso all'eseguibile Tesseract installato localmente
+   SLAB_OCR_EXECUTABLE=C:/Program Files/Tesseract-OCR/tesseract.exe
+   SLAB_OCR_LANGUAGE=eng
    ```
 
-3. Inizializza il database:
+   Le variabili DB sono lette da `src/db.js`; `PORT` è letto da `src/app.js`. Le ultime due variabili abilitano l'OCR locale, che altrimenti richiede inserimento/conferma manuale del certificato.
 
-   ```bash
-   mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS lookbook_psa;"
-   mysql -u root -p lookbook_psa < migrations.sql
+3. Inizializza MySQL da un database locale nuovo:
+
+   ```sh
+   mysql -u root -p < migrations.sql
    ```
 
-   Lo schema crea anche `slab_intakes`. Per aggiornare un database già esistente,
-   esegui il blocco additivo in fondo a `migrations.sql`, senza eseguire le
-   istruzioni iniziali `DROP DATABASE` / `CREATE DATABASE`.
+   **Attenzione:** `migrations.sql` inizia con `DROP DATABASE IF EXISTS lookbook_psa`; eseguirlo integralmente elimina e ricrea quel database. Non eseguire il file completo su un database con dati da conservare. Per database esistenti, consulta ed esegui solo il blocco additivo previsto nel file, dopo aver verificato la versione dello schema.
 
-4. (Facoltativo) Per abilitare l'OCR locale installa Tesseract e imposta
-   `SLAB_OCR_EXECUTABLE` sul percorso del relativo eseguibile. Puoi scegliere
-   la lingua con `SLAB_OCR_LANGUAGE` (predefinita `eng`). Se l'OCR non è
-   configurato, è possibile inserire o correggere manualmente il certificato.
+4. Avvia l'applicazione:
 
-5. Avvia il server:
-
-   ```bash
+   ```sh
    npm start
    ```
 
-## Endpoint principali
+   Per lo sviluppo con riavvio automatico:
 
-### Utenti
+   ```sh
+   npm run dev
+   ```
 
-- `GET /api/users` — Elenco utenti
-- `GET /api/users/:id` — Dettaglio utente
-- `POST /api/users` — Crea un nuovo utente
-- `PATCH /api/users/:id` — Aggiorna un utente
-- `DELETE /api/users/:id` — Elimina un utente
+   La Console web è disponibile su [http://localhost:3000](http://localhost:3000) (o sulla porta configurata). Le immagini caricate sono servite da `/uploads/slabs/` e restano locali; la cartella `uploads/` è esclusa da Git.
 
-### Carte / prodotti
+Il progetto attualmente non contiene `src/config/`: la configurazione è gestita nei moduli `src/db.js`, `src/app.js` e `src/routes/slabs.js`. Non è implementato un sistema di autenticazione; gli endpoint ricevono gli ID utente nei payload o nei parametri, quindi l'app non va esposta pubblicamente senza aggiungere autenticazione e autorizzazione.
 
-- `GET /api/products` — Elenco carte
-- `GET /api/products/:id` — Dettaglio carta
-- `POST /api/products` — Aggiunge una nuova carta
-- `PATCH /api/products/:id` — Aggiorna una carta
-- `DELETE /api/products/:id` — Elimina una carta
+## API
 
-### Intake slab
+Le route restituiscono JSON. In generale `400` indica input non valido e `500` un errore interno; i codici specifici sono riepilogati sotto. I percorsi senza prefisso indicato sono sotto `/api`.
 
-- `GET /api/slabs?owner_id=...&status=...` — Elenca le bozze dell'utente; gli stati sono `to_photograph`, `awaiting_confirmation`, `ready` e `published`.
-- `POST /api/slabs` — Crea una bozza con `owner_id`, `title`, `grading_company`, `grade` e `set_name` facoltativo.
-- `POST /api/slabs/:id/photo` — Carica un campo multipart `photo` (JPEG, PNG o WebP, massimo 5 MB) e `owner_id`. L'OCR può restituire candidati, ma non conferma automaticamente il certificato.
-- `PATCH /api/slabs/:id/confirm` — Conferma o corregge `cert_number` con `owner_id`.
-- `GET /api/slabs/:id/estimate?owner_id=...` — Restituisce media, range, fonte e modalità della stima. Senza dati sufficienti i valori sono `null`.
-- `POST /api/slabs/:id/publish` — Promuove una bozza `ready` in `products`; invia `owner_id`, `status` (`in_collection` o `available`) e, facoltativamente, `estimated_value` per indicare un prezzo scelto.
+### Servizio, utenti e catalogo
 
-### Ordini di scambio (`/api/swaps`, alias `/api/swap`)
+| Metodo e percorso | Parametri principali | Risposte principali |
+|---|---|---|
+| `GET /api/health` | — | `200` database raggiungibile; `500` errore DB |
+| `GET /api/users` | — | `200` elenco; `500` errore DB |
+| `POST /api/users` | JSON: `username`, `email` | `201` creato; `400` dati non validi; `409` username/email duplicati; `500` errore DB |
+| `GET /api/products` | Query: `status`, `owner_id`, `grading_company`, `grade`, `min_grade` | `200` risultati; `400` filtro non valido; `500` errore DB |
+| `POST /api/products` | JSON: `owner_id`, `title`, `grading_company`, `grade`, `cert_number`, `estimated_value`; facoltativi `set_name`, `language`, `notes` | `201` creato; `400`, `404` proprietario assente, `409` certificato già censito, `500` |
+| `GET /api/products/sold` | — | `200` prodotti completati; `500` errore DB |
+| `PATCH /api/products/:id/status` | JSON: `owner_id`, `status` (`available` o `in_collection`) | `200` aggiornato; `400`, `403` proprietario diverso, `404`, `409`, `500` |
+| `PATCH /api/products/:id/relist` | JSON: `owner_id` | `200` rimesso in vetrina; `400`, `403`, `404`, `500` |
 
-- `GET /api/swaps` — Restituisce tutti gli ordini di scambio. Parametri query opzionali:
-  - `product_id`: filtra gli scambi contenenti una specifica carta
-  - `date`: filtra per data di creazione (`YYYY-MM-DD`)
-  - `from` / `to`: filtra per intervallo di date (`YYYY-MM-DD`)
-- `GET /api/swaps/:id` — Restituisce il dettaglio di un singolo scambio con `offered_products` e `requested_products`
-- `POST /api/swaps` — Crea una nuova proposta di scambio
-- `PATCH /api/swaps/:id` — Accetta (`accepted`) o rifiuta (`rejected`) una proposta `pending`
-- `DELETE /api/swaps/:id` — Elimina una proposta `pending` e ripristina ad `available` le carte non coinvolte in altre offerte attive
+Il filtro `status` di `GET /api/products` accetta `available`, `in_negotiation`, `in_collection`, `completed` e `donated`. Senza filtro restituisce solo `available` e `in_negotiation`. Gli stati `completed` e `donated` non sono transizioni impostabili tramite l'endpoint manuale `PATCH .../status`.
 
-#### Esempio di payload per `POST /api/swaps`
+### Slab
 
-```json
-{
-  "proposer_id": 1,
-  "offered_product_ids": [10],
-  "requested_product_ids": [15, 18],
-  "cash_adjustment": 15.5,
-  "message": "Proposta di scambio con conguaglio"
-}
+| Metodo e percorso | Parametri principali | Risposte principali |
+|---|---|---|
+| `GET /api/slabs` | Query facoltative: `owner_id`, `status` (`to_photograph`, `awaiting_confirmation`, `ready`, `published`) | `200`, `400`, `500` |
+| `POST /api/slabs` | JSON: `owner_id`, `title`, `grading_company`, `grade`; facoltativo `set_name` | `201`, `400`, `404` proprietario assente, `500` |
+| `POST /api/slabs/:id/photo` | Multipart: `owner_id`, file `photo` (JPEG/PNG/WebP, max 5 MB) | `200`, `400`, `404`, `409`, `413` file troppo grande, `500` |
+| `PATCH /api/slabs/:id/confirm` | JSON: `owner_id`, `cert_number` | `200`, `400`, `404`, `409`, `500` |
+| `GET /api/slabs/:id/estimate` | Query: `owner_id` | `200`, `400`, `404`, `409`, `500`; la risposta indica fonte, campioni, formula e fallback |
+| `POST /api/slabs/:id/publish` | JSON: `owner_id`, `status` (`in_collection` o `available`), `estimated_value` facoltativo | `201`, `400`, `404`, `409` bozza non pronta/conflitto, `500` |
+
+Il codice letto dalla foto non viene confermato automaticamente. La pubblicazione trasferisce foto, certificato e prezzo al catalogo `products` e marca l'intake `published`.
+
+### Donazioni e progetti partner
+
+| Metodo e percorso | Parametri principali | Risposte principali |
+|---|---|---|
+| `GET /api/charities` | — | `200` progetti attivi; `500` |
+| `GET /api/donations` | Query facoltative: `donor_id`, `charity_id` | `200`, `400` filtro non valido, `500` |
+| `POST /api/donations` | JSON: `donor_id`, `product_id`, `charity_id`, `dedication_note` facoltativa (max 500 caratteri) | `201`; `400`, `403` carta non propria, `404`, `409` già donata/completata/in scambio o non donabile, `500` |
+
+La donazione è registrata in `slab_donations`, con unicità su `product_id`, insieme all'aggiornamento transazionale di `products.status` a `donated`. Non esiste un endpoint per annullarla. I record partner precaricati sono progetti esemplificativi; verificare e configurare contatti e missioni prima di presentarli come partner reali.
+
+### Scambi e panoramica
+
+Le stesse route scambi sono disponibili sotto `/api/swaps` e l'alias `/api/swap`.
+
+| Metodo e percorso | Parametri principali | Risposte principali |
+|---|---|---|
+| `GET /api/swaps` | Query facoltative: `product_id`, `date` (`YYYY-MM-DD`), `from`, `to` | `200`, `400` filtri non validi, `500` |
+| `GET /api/swaps/:id` | ID nell'URL | `200`, `400`, `404`, `500` |
+| `POST /api/swaps` | JSON: `proposer_id`, `offered_product_ids`, `requested_product_ids`; facoltativi `receiver_id`, `cash_adjustment`, `message` | `201`; `400`, `403`, `404`, `409`, `500` |
+| `PATCH /api/swaps/:id` | JSON: `responder_id`, `action` (`accept` o `reject`) | `200`; `400`, `403`, `404`, `409`, `500` |
+| `DELETE /api/swaps/:id` | Query: `user_id` o `proposer_id`; in alternativa body: `proposer_id` | `200`; `400`, `403`, `404`, `409`, `500` |
+| `GET /api/overview` | — | `200` riepilogo; `500` errore DB |
+
+Le proposte possono includere un messaggio e un conguaglio (`cash_adjustment`). La creazione e la risposta aggiornano ordini, carte e wallet con transazioni DB; i controlli impediscono di impegnare carte non proprie o già in un'altra proposta pendente. Le proposte `pending` vengono marcate `expired` dopo 72 ore quando sono eseguite le operazioni che applicano la scadenza automatica (catalogo prodotti e route GET/PATCH/DELETE degli scambi).
+
+## Database e struttura
+
+`migrations.sql` definisce utenti, prodotti, ordini e righe di scambio, transazioni wallet, segnalazioni slab, bozze slab, progetti partner e donazioni, con chiavi esterne e indici.
+
+```text
+├── migrations.sql
+├── public/                         # Console web servita da Express
+├── src/
+│   ├── app.js                       # App Express, static files e mounting route
+│   ├── db.js                        # Pool MySQL e configurazione DB_*
+│   ├── controllers/                 # Logica slab, scambi e donazioni
+│   ├── routes/                      # Endpoint utenti, prodotti, slab, scambi, donazioni
+│   ├── services/                    # OCR slab e stima prezzo
+│   └── utils/clean.js               # Normalizzazione input condivisa
+├── test/                            # Suite Node.js con Sinon
+├── uploads/slabs/                   # File runtime ignorati da Git
+├── .gitignore
+├── package.json
+└── README.md
 ```
 
-## Esecuzione dei test
+Non esiste una cartella `src/config/` nell'albero attuale. Le variabili di configurazione sono lette direttamente dai moduli indicati nella sezione di avvio.
 
-```bash
+## Test
+
+Esegui tutti i test unitari senza richiedere un database MySQL attivo:
+
+```sh
 npm test
 ```
 
-## Struttura del progetto
-
-```text
-├── migrations.sql             # Schema database, chiavi esterne e indici
-├── package.json
-├── src/
-│   ├── app.js                  # Configurazione Express e mounting delle rotte
-│   ├── db.js                   # Pool di connessione MySQL
-│   ├── controllers/
-│   │   ├── slabController.js   # Logica intake, certificati e stime slab
-│   │   └── swapController.js   # Logica di lettura, filtraggio e cancellazione scambi
-│   ├── routes/
-│       ├── slabs.js            # Endpoint intake slab e upload foto
-│       ├── users.js            # Endpoint utenti
-│       ├── products.js         # Endpoint carte/prodotti
-│       └── swap.js             # Endpoint creazione, aggiornamento e routing scambi
-│   └── services/
-│       ├── priceEstimationService.js
-│       └── slabRecognitionService.js
-└── test/
-    ├── slab.test.js            # Test servizi e controller slab
-    └── swap.test.js            # Test unitari con node:test e Sinon.js
-```
+La suite usa `node:test` e stub/mock Sinon per coprire rotte e query prodotti, flusso slab e servizi di stima/riconoscimento, permessi e transazioni degli scambi (inclusi filtri, concorrenza e scadenza) e donazioni. La suite non sostituisce test d'integrazione con un'istanza MySQL reale.

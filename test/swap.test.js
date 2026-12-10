@@ -625,14 +625,19 @@ test("PATCH /api/swaps/:id esegue rollback e release in caso di errore SQL", asy
   const fakeConn = createRejectionConn({
     failureAfterItems: new Error("Errore simulato durante query SQL"),
   });
-  const res = await invokeWithDbConnections(
-    handler,
-    { params: { id: "10" }, body: { responder_id: 2, action: "accept" } },
-    fakeConn,
-  );
+  const errorLogStub = sinon.stub(console, "error");
+  try {
+    const res = await invokeWithDbConnections(
+      handler,
+      { params: { id: "10" }, body: { responder_id: 2, action: "accept" } },
+      fakeConn,
+    );
 
-  assert.equal(res.statusCode, 500);
-  assertRolledBack(fakeConn);
+    assert.equal(res.statusCode, 500);
+    assertRolledBack(fakeConn);
+  } finally {
+    errorLogStub.restore();
+  }
 });
 
 test("POST /api/swaps rifiuta la richiesta se mancano campi obbligatori", async () => {
@@ -1046,22 +1051,27 @@ test("POST /api/swaps esegue rollback e release in caso di errore SQL", async ()
     ],
     failAfterValidation: new Error("Errore SQL simulato in POST /api/swaps"),
   });
-  const res = await invokeWithDbConnections(
-    handler,
-    {
-      body: {
-        proposer_id: 1,
-        offered_product_ids: [11],
-        requested_product_ids: [21],
-        cash_adjustment: 0,
-        message: "Offerta di scambio",
+  const errorLogStub = sinon.stub(console, "error");
+  try {
+    const res = await invokeWithDbConnections(
+      handler,
+      {
+        body: {
+          proposer_id: 1,
+          offered_product_ids: [11],
+          requested_product_ids: [21],
+          cash_adjustment: 0,
+          message: "Offerta di scambio",
+        },
       },
-    },
-    fakeConn,
-  );
+      fakeConn,
+    );
 
-  assert.equal(res.statusCode, 500);
-  assertRolledBack(fakeConn);
+    assert.equal(res.statusCode, 500);
+    assertRolledBack(fakeConn);
+  } finally {
+    errorLogStub.restore();
+  }
 });
 
 test("GET /api/swaps raggruppa offered_products e requested_products per ordine", async () => {
@@ -1204,26 +1214,6 @@ test("GET /api/swaps restituisce 500 se db.query lancia un errore", async () => 
     errorLogStub.restore();
   }
 });
-test("POST /api/swaps restituisce 404 se il proponente non esiste", async () => {
-  const handler = getPostHandler(swapsRouter);
-  const fakeConn = createPostValidationConn({ users: [] });
-  const res = await invokeWithDbConnections(
-    handler,
-    {
-      body: {
-        proposer_id: 999,
-        offered_product_ids: [11],
-        requested_product_ids: [21],
-        cash_adjustment: 0,
-      },
-    },
-    fakeConn,
-  );
-
-  assert.equal(res.statusCode, 404);
-  assertRolledBack(fakeConn);
-});
-
 test("POST /api/swaps restituisce 404 se il proponente non esiste", async () => {
   const handler = getPostHandler(swapsRouter);
   const fakeConn = createPostValidationConn({ users: [] });
@@ -1735,6 +1725,7 @@ test("DELETE /api/swaps/:id esegue rollback e release in caso di errore SQL", as
 
   conn.query.onFirstCall().rejects(new Error("DB failure"));
   const getConnStub = sinon.stub(db, "getConnection").resolves(conn);
+  const errorLogStub = sinon.stub(console, "error");
 
   try {
     await handler(req, res);
@@ -1745,6 +1736,7 @@ test("DELETE /api/swaps/:id esegue rollback e release in caso di errore SQL", as
     assert.strictEqual(conn.commit.callCount, 0);
     assert.strictEqual(conn.release.callCount, 1);
   } finally {
+    errorLogStub.restore();
     getConnStub.restore();
   }
 });
@@ -1851,6 +1843,7 @@ test("GET /api/swaps/:id restituisce 500 se db.query lancia un errore", async ()
   const req = { params: { id: "12" } };
   const res = createMockRes();
   const queryStub = sinon.stub(db, "query").rejects(new Error("DB error"));
+  const errorLogStub = sinon.stub(console, "error");
 
   try {
     await handler(req, res);
@@ -1858,6 +1851,7 @@ test("GET /api/swaps/:id restituisce 500 se db.query lancia un errore", async ()
     assert.strictEqual(res.statusCode, 500);
     assert.strictEqual(queryStub.callCount, 1);
   } finally {
+    errorLogStub.restore();
     queryStub.restore();
   }
 });

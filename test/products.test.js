@@ -125,6 +125,25 @@ test("GET /api/products filtra le carte di un utente in collezione", async () =>
   }
 });
 
+test("GET /api/products filtra le carte donate", async () => {
+  const handler = getProductsHandler();
+  const product = { id: 12, title: "Carta donata", status: "donated" };
+  const queryStub = sinon.stub(db, "query").resolves([[product]]);
+  const res = createMockRes();
+
+  try {
+    await handler({ query: { status: "donated" } }, res);
+
+    const [sql, params] = queryStub.firstCall.args;
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.payload, [product]);
+    assert.match(sql, /p\.status = \?/);
+    assert.deepEqual(params, ["donated"]);
+  } finally {
+    queryStub.restore();
+  }
+});
+
 test("GET /api/products esegue la scadenza degli scambi prima del catalogo", async () => {
   const connection = {
     beginTransaction: sinon.stub().resolves(),
