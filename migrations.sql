@@ -24,7 +24,7 @@ CREATE TABLE products (
   image_url VARCHAR(255) NULL,
   estimated_value DECIMAL(10,2) NOT NULL,
   notes TEXT,
-  status ENUM('available', 'in_negotiation', 'in_collection', 'completed') DEFAULT 'available',
+  status ENUM('available', 'in_negotiation', 'in_collection', 'completed', 'donated') DEFAULT 'available',
   final_value DECIMAL(10,2) NULL,
   completed_at TIMESTAMP NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -151,3 +151,64 @@ ALTER TABLE slab_intakes
  MODIFY COLUMN status
    ENUM('to_photograph', 'awaiting_confirmation', 'ready', 'published')
    NOT NULL DEFAULT 'to_photograph';
+
+-- Donazioni slab a iniziative partner.
+ALTER TABLE products
+ MODIFY COLUMN status
+   ENUM('available', 'in_negotiation', 'in_collection', 'completed', 'donated')
+   DEFAULT 'available';
+
+CREATE TABLE IF NOT EXISTS partner_charities (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(150) NOT NULL,
+  mission TEXT NOT NULL,
+  city VARCHAR(100) NULL,
+  contact_email VARCHAR(120) NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT uq_partner_charities_name UNIQUE (name)
+);
+
+INSERT IGNORE INTO partner_charities
+  (name, mission, city, contact_email, is_active)
+VALUES
+  (
+    'Percorsi di Collezionismo per Bambini',
+    'Iniziative per avvicinare bambini e ragazzi al collezionismo attraverso progetti educativi.',
+    NULL,
+    NULL,
+    TRUE
+  ),
+  (
+    'Collezionismo nei Reparti Pediatrici',
+    'Attivita ricreative con carte da collezione dedicate ai bambini nei reparti pediatrici.',
+    NULL,
+    NULL,
+    TRUE
+  ),
+  (
+    'Ludoteche e Scuole in Collezione',
+    'Materiali e laboratori per ludoteche e scuole che promuovono il collezionismo consapevole.',
+    NULL,
+    NULL,
+    TRUE
+  );
+
+CREATE TABLE IF NOT EXISTS slab_donations (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  product_id INT NOT NULL,
+  donor_id INT NOT NULL,
+  charity_id INT NOT NULL,
+  dedication_note VARCHAR(500) NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'donated',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT uq_slab_donations_product UNIQUE (product_id),
+  CONSTRAINT fk_slab_donations_product
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+  CONSTRAINT fk_slab_donations_donor
+    FOREIGN KEY (donor_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_slab_donations_charity
+    FOREIGN KEY (charity_id) REFERENCES partner_charities(id) ON DELETE RESTRICT,
+  INDEX idx_slab_donations_donor_created (donor_id, created_at),
+  INDEX idx_slab_donations_charity_created (charity_id, created_at)
+);

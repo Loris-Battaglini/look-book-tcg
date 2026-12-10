@@ -39,6 +39,9 @@ app.use("/api/products", productsRouter);
 const slabsRouter = require("./routes/slabs");
 app.use("/api/slabs", slabsRouter);
 
+const donationsRouter = require("./routes/donations");
+app.use("/api", donationsRouter);
+
 const swapsRouter = require("./routes/swap");
 app.use("/api/swaps", swapsRouter);
 app.use("/api/swap", swapsRouter);
