@@ -75,14 +75,22 @@ Le route restituiscono JSON. In generale `400` indica input non valido e `500` u
 |---|---|---|
 | `GET /api/health` | — | `200` database raggiungibile; `500` errore DB |
 | `GET /api/users` | — | `200` elenco; `500` errore DB |
-| `POST /api/users` | JSON: `username`, `email` | `201` creato; `400` dati non validi; `409` username/email duplicati; `500` errore DB |
+| `GET /api/users/:id` | ID nell'URL | `200`, `400`, `404`, `500` |
+| `POST /api/users` | JSON: `username`, `email`; facoltativi `first_name`, `last_name` | `201` creato; `400` dati non validi; `409` username/email duplicati; `500` errore DB |
+| `PUT /api/users/:id` | JSON: `username`, `email`; `first_name`, `last_name` facoltativi | `200`; `400`, `404`, `409` duplicato, `500` |
+| `PATCH /api/users/:id` | JSON: uno o più campi tra `username`, `email`, `first_name`, `last_name` | `200`; `400`, `404`, `409` duplicato, `500` |
+| `DELETE /api/users/:id` | ID nell'URL | `200`; `400`, `404`, `409` se esistono prodotti, bozze, segnalazioni, donazioni o scambi collegati, `500` |
 | `GET /api/products` | Query: `status`, `owner_id`, `grading_company`, `grade`, `min_grade` | `200` risultati; `400` filtro non valido; `500` errore DB |
-| `POST /api/products` | JSON: `owner_id`, `title`, `grading_company`, `grade`, `cert_number`, `estimated_value`; facoltativi `set_name`, `language`, `notes` | `201` creato; `400`, `404` proprietario assente, `409` certificato già censito, `500` |
+| `GET /api/products/:id` | ID nell'URL | `200`, `400`, `404`, `500` |
+| `POST /api/products` | JSON: `owner_id`, `title`, `grading_company`, `grade`, `cert_number`, `estimated_value`; facoltativi `set_name`, `language`, `notes`, `image_url`, `photos` (array di URL/riferimenti) | `201` creato; `400`, `404` proprietario assente, `409` certificato già censito, `500` |
+| `PUT /api/products/:id` | Prodotto completo e `owner_id`; supporta `image_url` e `photos` | `200`; `400`, `403`, `404`, `409` stato/conflitto o certificato duplicato, `500` |
+| `PATCH /api/products/:id` | `owner_id` e uno o più campi modificabili; `status` va inviato invariato o gestito tramite l'endpoint dedicato | `200`; `400`, `403`, `404`, `409`, `500` |
+| `DELETE /api/products/:id` | JSON: `owner_id` | `200`; `400`, `403`, `404`, `409` stato non eliminabile o storico/segnalazione collegati, `500` |
 | `GET /api/products/sold` | — | `200` prodotti completati; `500` errore DB |
 | `PATCH /api/products/:id/status` | JSON: `owner_id`, `status` (`available` o `in_collection`) | `200` aggiornato; `400`, `403` proprietario diverso, `404`, `409`, `500` |
-| `PATCH /api/products/:id/relist` | JSON: `owner_id` | `200` rimesso in vetrina; `400`, `403`, `404`, `500` |
+| `PATCH /api/products/:id/relist` | JSON: `owner_id` | `200` rimesso in vetrina; `400`, `403`, `404`, `409`, `500` |
 
-Il filtro `status` di `GET /api/products` accetta `available`, `in_negotiation`, `in_collection`, `completed` e `donated`. Senza filtro restituisce solo `available` e `in_negotiation`. Gli stati `completed` e `donated` non sono transizioni impostabili tramite l'endpoint manuale `PATCH .../status`.
+Il filtro `status` di `GET /api/products` accetta `available`, `in_negotiation`, `in_collection`, `completed` e `donated`. Senza filtro restituisce solo `available` e `in_negotiation`. `PATCH .../status` non può riattivare prodotti `completed` o `donated`; modifica, rilistatura ed eliminazione sono inoltre bloccate per carte impegnate in scambi attivi. L'endpoint di eliminazione rifiuta prodotti con storico di scambio, donazione o segnalazione per preservare le relazioni.
 
 ### Slab
 
@@ -120,7 +128,7 @@ Le stesse route scambi sono disponibili sotto `/api/swaps` e l'alias `/api/swap`
 | `DELETE /api/swaps/:id` | Query: `user_id` o `proposer_id`; in alternativa body: `proposer_id` | `200`; `400`, `403`, `404`, `409`, `500` |
 | `GET /api/overview` | — | `200` riepilogo; `500` errore DB |
 
-Le proposte possono includere un messaggio e un conguaglio (`cash_adjustment`). La creazione e la risposta aggiornano ordini, carte e wallet con transazioni DB; i controlli impediscono di impegnare carte non proprie o già in un'altra proposta pendente. Le proposte `pending` vengono marcate `expired` dopo 72 ore quando sono eseguite le operazioni che applicano la scadenza automatica (catalogo prodotti e route GET/PATCH/DELETE degli scambi).
+Le proposte possono includere un messaggio e un conguaglio (`cash_adjustment`). La creazione e la risposta aggiornano ordini, carte e wallet con transazioni DB; i controlli impediscono di impegnare carte non proprie o di selezionare ID malformati, duplicati o sovrapposti. Le proposte `pending` vengono marcate `expired` dopo 72 ore quando sono eseguite le operazioni che applicano la scadenza automatica (catalogo prodotti e route GET/PATCH/DELETE degli scambi). Per `GET /api/swaps` si usa `date` oppure `from`/`to`, non entrambi; le date devono esistere realmente e l'intervallo non può essere invertito.
 
 ## Database e struttura
 

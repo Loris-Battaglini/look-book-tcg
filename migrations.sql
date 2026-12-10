@@ -5,6 +5,8 @@ USE lookbook_psa;
 -- 1. Utenti
 CREATE TABLE users (
   id INT AUTO_INCREMENT PRIMARY KEY,
+  first_name VARCHAR(80) NULL,
+  last_name VARCHAR(80) NULL,
   username VARCHAR(50) NOT NULL UNIQUE,
   email VARCHAR(120) NOT NULL UNIQUE,
   wallet_balance DECIMAL(10,2) NOT NULL DEFAULT 0.00,
@@ -22,6 +24,7 @@ CREATE TABLE products (
   grade DECIMAL(3,1) NOT NULL,
   cert_number VARCHAR(50) NOT NULL,
   image_url VARCHAR(255) NULL,
+  photos JSON NULL,
   estimated_value DECIMAL(10,2) NOT NULL,
   notes TEXT,
   status ENUM('available', 'in_negotiation', 'in_collection', 'completed', 'donated') DEFAULT 'available',
@@ -91,6 +94,38 @@ CREATE TABLE slab_reports (
 -- completo, che inizia con DROP DATABASE IF EXISTS).
 USE lookbook_psa;
 
+SET @users_first_name_exists = (
+ SELECT COUNT(*)
+ FROM information_schema.columns
+ WHERE table_schema = DATABASE()
+   AND table_name = 'users'
+   AND column_name = 'first_name'
+);
+SET @users_first_name_sql = IF(
+ @users_first_name_exists = 0,
+ 'ALTER TABLE users ADD COLUMN first_name VARCHAR(80) NULL AFTER id',
+ 'SELECT 1'
+);
+PREPARE users_first_name_stmt FROM @users_first_name_sql;
+EXECUTE users_first_name_stmt;
+DEALLOCATE PREPARE users_first_name_stmt;
+
+SET @users_last_name_exists = (
+ SELECT COUNT(*)
+ FROM information_schema.columns
+ WHERE table_schema = DATABASE()
+   AND table_name = 'users'
+   AND column_name = 'last_name'
+);
+SET @users_last_name_sql = IF(
+ @users_last_name_exists = 0,
+ 'ALTER TABLE users ADD COLUMN last_name VARCHAR(80) NULL AFTER first_name',
+ 'SELECT 1'
+);
+PREPARE users_last_name_stmt FROM @users_last_name_sql;
+EXECUTE users_last_name_stmt;
+DEALLOCATE PREPARE users_last_name_stmt;
+
 ALTER TABLE swap_orders
  MODIFY COLUMN status
    ENUM('pending', 'accepted', 'rejected', 'cancelled', 'expired')
@@ -146,6 +181,22 @@ SET @products_image_url_sql = IF(
 PREPARE products_image_url_stmt FROM @products_image_url_sql;
 EXECUTE products_image_url_stmt;
 DEALLOCATE PREPARE products_image_url_stmt;
+
+SET @products_photos_exists = (
+ SELECT COUNT(*)
+ FROM information_schema.columns
+ WHERE table_schema = DATABASE()
+   AND table_name = 'products'
+   AND column_name = 'photos'
+);
+SET @products_photos_sql = IF(
+ @products_photos_exists = 0,
+ 'ALTER TABLE products ADD COLUMN photos JSON NULL AFTER image_url',
+ 'SELECT 1'
+);
+PREPARE products_photos_stmt FROM @products_photos_sql;
+EXECUTE products_photos_stmt;
+DEALLOCATE PREPARE products_photos_stmt;
 
 ALTER TABLE slab_intakes
  MODIFY COLUMN status

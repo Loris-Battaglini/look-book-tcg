@@ -49,6 +49,20 @@ app.use("/api/swap", swapsRouter);
 const overviewRouter = require("./routes/overview");
 app.use("/api/overview", overviewRouter);
 
+app.use("/api", (req, res) => {
+  res.status(404).json({ error: "Endpoint API non trovato" });
+});
+
+app.use((err, req, res, next) => {
+  console.error("Errore non gestito:", err);
+  if (res.headersSent) return next(err);
+  const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 600
+    ? err.status
+    : 500;
+  const error = status < 500 ? "Richiesta non valida" : "Errore interno del server";
+  return res.status(status).json({ error });
+});
+
 app.listen(PORT, () => {
   console.log(`Server avviato su http://localhost:${PORT}`);
 });

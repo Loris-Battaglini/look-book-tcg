@@ -12,6 +12,28 @@ const {
 
 const router = express.Router();
 
+function isPositiveInteger(value) {
+  if (typeof value !== "number" && typeof value !== "string") return false;
+  if (typeof value === "string" && !/^\d+$/.test(value.trim())) return false;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number > 0;
+}
+
+function parseProductIds(value, field) {
+  if (value === undefined) return { ids: [] };
+  if (!Array.isArray(value)) {
+    return { error: `${field} deve essere un array di ID positivi` };
+  }
+  if (value.some((id) => !isPositiveInteger(id))) {
+    return { error: `${field} contiene un ID non valido` };
+  }
+  const ids = value.map(Number);
+  if (new Set(ids).size !== ids.length) {
+    return { error: `${field} non può contenere ID duplicati` };
+  }
+  return { ids };
+}
+
 router.use(async (req, res, next) => {
   if (!["GET", "PATCH", "DELETE"].includes(req.method)) return next();
 
@@ -32,25 +54,53 @@ router.delete("/:id", deleteSwap);
 
 // POST /api/swaps - Crea una nuova proposta di scambio
 router.post("/", async (req, res) => {
-  const proposerId = Number(req.body.proposer_id);
-  const offeredIds = Array.isArray(req.body.offered_product_ids)
-    ? req.body.offered_product_ids.map(Number).filter(Boolean)
-    : [];
-  const requestedIds = Array.isArray(req.body.requested_product_ids)
-    ? req.body.requested_product_ids.map(Number).filter(Boolean)
-    : [];
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return res.status(400).json({ error: "Il body deve essere un oggetto JSON" });
+  }
+  const proposerId = Number(body.proposer_id);
+  if (!isPositiveInteger(body.proposer_id)) {
+    return res.status(400).json({ error: "proposer_id non valido" });
+  }
+  const offeredResult = parseProductIds(body.offered_product_ids, "offered_product_ids");
+  const requestedResult = parseProductIds(body.requested_product_ids, "requested_product_ids");
+  if (offeredResult.error) return res.status(400).json({ error: offeredResult.error });
+  if (requestedResult.error) return res.status(400).json({ error: requestedResult.error });
+  const offeredIds = offeredResult.ids;
+  const requestedIds = requestedResult.ids;
+  const overlap = offeredIds.filter((id) => requestedIds.includes(id));
+  if (overlap.length > 0) {
+    return res.status(400).json({ error: "Una carta non può essere offerta e richiesta nello stesso scambio" });
+  }
+  const cashInput = body.cash_adjustment;
+  if (
+    cashInput !== undefined &&
+    cashInput !== null &&
+    typeof cashInput !== "number" &&
+    typeof cashInput !== "string"
+  ) {
+    return res.status(400).json({ error: "cash_adjustment non valido" });
+  }
   const cashAdjustment =
-    req.body.cash_adjustment !== undefined && req.body.cash_adjustment !== ""
-      ? Number(req.body.cash_adjustment)
+    cashInput !== undefined && cashInput !== null && String(cashInput).trim() !== ""
+      ? Number(cashInput)
       : 0;
-  const message = clean(req.body.message) || null;
+  const messageValue = body.message;
+  if (
+    (messageValue !== undefined && messageValue !== null && typeof messageValue !== "string") ||
+    (typeof messageValue === "string" && messageValue.length > 5000)
+  ) {
+    return res.status(400).json({ error: "message deve essere una stringa di massimo 5000 caratteri" });
+  }
+  const message = clean(messageValue) || null;
   const hasOfferedProducts = offeredIds.length > 0;
   const hasRequestedProducts = requestedIds.length > 0;
 
   if (
-    !proposerId ||
     (!hasOfferedProducts && !hasRequestedProducts) ||
-    !Number.isFinite(cashAdjustment)
+    !Number.isFinite(cashAdjustment) ||
+    Math.abs(cashAdjustment) > 99999999.99 ||
+    Math.abs(cashAdjustment * 100 - Math.round(cashAdjustment * 100)) > 1e-7
   ) {
     return res.status(400).json({
       error:
@@ -72,11 +122,14 @@ router.post("/", async (req, res) => {
     });
   }
 
-  const allProductIds = [...new Set([...offeredIds, ...requestedIds])];
-  const connection = await db.getConnection();
+  const allProductIds = [...offeredIds, ...requestedIds];
+  let connection;
+  let transactionStarted = false;
 
   try {
+    connection = await db.getConnection();
     await connection.beginTransaction();
+    transactionStarted = true;
 
     // 1. Controlla che il proponente esista
     const [users] = await connection.query(
@@ -85,6 +138,7 @@ router.post("/", async (req, res) => {
     );
     if (users.length === 0) {
       await connection.rollback();
+      transactionStarted = false;
       return res.status(404).json({ error: "Utente proponente non trovato" });
     }
 
@@ -101,6 +155,7 @@ router.post("/", async (req, res) => {
 
     if (products.length !== allProductIds.length) {
       await connection.rollback();
+      transactionStarted = false;
       return res
         .status(404)
         .json({ error: "Uno o più prodotti selezionati non esistono" });
@@ -110,23 +165,26 @@ router.post("/", async (req, res) => {
     for (const product of products) {
       if (!["available", "in_negotiation"].includes(product.status)) {
         await connection.rollback();
+        transactionStarted = false;
         return res.status(409).json({
           error: `Il prodotto #${product.id} non è disponibile (stato attuale: ${product.status})`,
         });
       }
 
-      if (offeredIds.includes(product.id) && product.owner_id !== proposerId) {
+      if (offeredIds.includes(Number(product.id)) && Number(product.owner_id) !== proposerId) {
         await connection.rollback();
+        transactionStarted = false;
         return res.status(403).json({
           error: `Non puoi offrire il prodotto #${product.id} perché non è tuo`,
         });
       }
 
       if (
-        requestedIds.includes(product.id) &&
-        product.owner_id === proposerId
+        requestedIds.includes(Number(product.id)) &&
+        Number(product.owner_id) === proposerId
       ) {
         await connection.rollback();
+        transactionStarted = false;
         return res.status(400).json({
           error: `Non puoi richiedere il tuo stesso prodotto #${product.id}`,
         });
@@ -134,14 +192,15 @@ router.post("/", async (req, res) => {
     }
 
     const requestedProducts = products.filter((product) =>
-      requestedIds.includes(product.id),
+      requestedIds.includes(Number(product.id)),
     );
     const receiverId = hasRequestedProducts
-      ? requestedProducts[0].owner_id
-      : Number(req.body.receiver_id);
+      ? Number(requestedProducts[0].owner_id)
+      : Number(body.receiver_id);
 
-    if (!Number.isInteger(receiverId) || receiverId <= 0) {
+    if (!isPositiveInteger(hasRequestedProducts ? requestedProducts[0].owner_id : body.receiver_id)) {
       await connection.rollback();
+      transactionStarted = false;
       return res.status(400).json({
         error:
           "receiver_id è obbligatorio quando non vengono richieste carte",
@@ -150,13 +209,15 @@ router.post("/", async (req, res) => {
 
     if (receiverId === proposerId) {
       await connection.rollback();
+      transactionStarted = false;
       return res
         .status(400)
         .json({ error: "Il ricevente non può coincidere con il proponente" });
     }
 
-    if (requestedProducts.some((product) => product.owner_id !== receiverId)) {
+    if (requestedProducts.some((product) => Number(product.owner_id) !== receiverId)) {
       await connection.rollback();
+      transactionStarted = false;
       return res.status(400).json({
         error: "Tutti i prodotti richiesti devono appartenere allo stesso utente",
       });
@@ -169,6 +230,7 @@ router.post("/", async (req, res) => {
       );
       if (receivers.length === 0) {
         await connection.rollback();
+        transactionStarted = false;
         return res.status(404).json({ error: "Utente ricevente non trovato" });
       }
     }
@@ -206,8 +268,9 @@ router.post("/", async (req, res) => {
     );
 
     await connection.commit();
+    transactionStarted = false;
 
-    res.status(201).json({
+    return res.status(201).json({
       id: swapOrderId,
       proposer_id: proposerId,
       receiver_id: receiverId,
@@ -218,36 +281,63 @@ router.post("/", async (req, res) => {
       status: "pending",
     });
   } catch (err) {
-    await connection.rollback();
+    if (connection && transactionStarted) {
+      try {
+        await connection.rollback();
+        transactionStarted = false;
+      } catch (rollbackError) {
+        console.error("Errore rollback POST /api/swaps:", rollbackError);
+      }
+    }
     console.error("Errore POST /api/swaps:", err);
-    res
+    return res
       .status(500)
       .json({ error: "Errore nella creazione della proposta di scambio" });
   } finally {
-    connection.release();
+    if (connection) connection.release();
   }
 });
 
 // PATCH /api/swaps/:id - Accetta o rifiuta una proposta di scambio (Blocco 1: base + reject)
 router.patch("/:id", async (req, res) => {
   const swapId = Number(req.params.id);
-  const responderId = Number(req.body.responder_id);
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return res.status(400).json({ error: "Il body deve essere un oggetto JSON" });
+  }
+  const responderId = Number(body.responder_id);
+  if (!isPositiveInteger(body.responder_id)) {
+    return res.status(400).json({ error: "responder_id non valido" });
+  }
   const action =
-    typeof req.body.action === "string"
-      ? req.body.action.trim().toLowerCase()
+    typeof body.action === "string"
+      ? body.action.trim().toLowerCase()
       : "";
 
-  if (!swapId || !responderId || !["accept", "reject"].includes(action)) {
+  if (
+    !Number.isSafeInteger(swapId) ||
+    swapId <= 0 ||
+    !["accept", "reject"].includes(action)
+  ) {
     return res.status(400).json({
       error:
         'Servono id scambio, responder_id e action ("accept" oppure "reject")',
     });
   }
 
-  const connection = await db.getConnection();
+  let connection;
+  let transactionStarted = false;
 
   try {
+    connection = await db.getConnection();
     await connection.beginTransaction();
+    transactionStarted = true;
+
+    const rollback = async () => {
+      if (!transactionStarted) return;
+      await connection.rollback();
+      transactionStarted = false;
+    };
 
     // 1. Recupera la proposta di scambio
     const [orders] = await connection.query(
@@ -259,14 +349,14 @@ router.patch("/:id", async (req, res) => {
     );
 
     if (orders.length === 0) {
-      await connection.rollback();
+      await rollback();
       return res.status(404).json({ error: "Proposta di scambio non trovata" });
     }
 
     const order = orders[0];
 
     if (order.status !== "pending") {
-      await connection.rollback();
+      await rollback();
       return res.status(409).json({
         error: `La proposta è già stata gestita (stato attuale: ${order.status})`,
       });
@@ -300,11 +390,11 @@ router.patch("/:id", async (req, res) => {
     // Il responder deve possedere le carte richieste o coincidere col receiver.
     const ownsRequested =
       requestedItems.length > 0
-        ? requestedItems.every((item) => item.owner_id === responderId)
-        : responderId === order.receiver_id;
+        ? requestedItems.every((item) => Number(item.owner_id) === responderId)
+        : responderId === Number(order.receiver_id);
 
-    if (!ownsRequested || responderId === order.proposer_id) {
-      await connection.rollback();
+    if (!ownsRequested || responderId === Number(order.proposer_id)) {
+      await rollback();
       return res.status(403).json({
         error: "Non sei autorizzato a gestire questa proposta di scambio",
       });
@@ -317,7 +407,7 @@ router.patch("/:id", async (req, res) => {
         lockedUsers,
       );
       if (!walletSettled) {
-        await connection.rollback();
+        await rollback();
         return res.status(409).json({
           error: "Saldo wallet insufficiente per completare il conguaglio",
         });
@@ -352,6 +442,7 @@ router.patch("/:id", async (req, res) => {
       }
 
       await connection.commit();
+      transactionStarted = false;
       return res.json({
         id: swapId,
         status: "rejected",
@@ -438,19 +529,27 @@ router.patch("/:id", async (req, res) => {
     }
 
     await connection.commit();
+    transactionStarted = false;
     return res.json({
       id: swapId,
       status: "accepted",
       message: "Scambio accettato e proprietà aggiornate",
     });
   } catch (err) {
-    await connection.rollback();
+    if (connection && transactionStarted) {
+      try {
+        await connection.rollback();
+        transactionStarted = false;
+      } catch (rollbackError) {
+        console.error("Errore rollback PATCH /api/swaps/:id:", rollbackError);
+      }
+    }
     console.error("Errore PATCH /api/swaps/:id:", err);
     return res
       .status(500)
       .json({ error: "Errore durante la gestione della proposta" });
   } finally {
-    connection.release();
+    if (connection) connection.release();
   }
 });
 

@@ -1474,9 +1474,12 @@
                 : "",
             ),
           );
-          if (product.image_url) {
+          const imageUrl =
+            product.image_url ||
+            (Array.isArray(product.photos) ? product.photos[0] : null);
+          if (imageUrl) {
             const image = makeElement("img", "product-image");
-            image.src = product.image_url;
+            image.src = imageUrl;
             image.alt = `Foto ${product.title || "carta"}`;
             card.append(image);
           }
@@ -2428,6 +2431,21 @@
         .getElementById("listSwapsForm")
         .addEventListener("submit", async (event) => {
           event.preventDefault();
+          const date = document.getElementById("filterDate").value;
+          const from = document.getElementById("filterFrom").value;
+          const to = document.getElementById("filterTo").value;
+          if (date && (from || to)) {
+            showLocalError(
+              new Error("Scegli una data singola oppure un intervallo, non entrambi."),
+            );
+            return;
+          }
+          if (from && to && from > to) {
+            showLocalError(
+              new Error("La data iniziale non può essere successiva alla data finale."),
+            );
+            return;
+          }
           const params = new URLSearchParams();
           for (const id of ["filterProductId", "filterDate", "filterFrom", "filterTo"]) {
             const input = document.getElementById(id);

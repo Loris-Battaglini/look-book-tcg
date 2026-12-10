@@ -22,6 +22,13 @@ function getProductStatusHandler() {
   return layer.route.stack[0].handle;
 }
 
+function getProductHandler(method, routePath) {
+  const layer = productsRouter.stack.find(
+    (item) => item.route && item.route.path === routePath && item.route.methods[method],
+  );
+  return layer.route.stack[0].handle;
+}
+
 function getExpiryMiddleware() {
   const layer = productsRouter.stack.find((item) => !item.route);
   return layer.handle;
@@ -345,5 +352,232 @@ test("PATCH /api/products/:id/status restituisce 403 se owner_id non coincide", 
     );
   } finally {
     getConnectionStub.restore();
+  }
+});
+
+test("POST /api/products salva foto singola e array di foto", async () => {
+  const query = sinon.stub(db, "query");
+  query.onCall(0).resolves([[{ id: 2 }]]);
+  query.onCall(1).resolves([[]]);
+  query.onCall(2).resolves([{ insertId: 31 }]);
+  const res = createMockRes();
+
+  try {
+    await getProductHandler("post", "/")(
+      {
+        body: {
+          owner_id: 2,
+          title: "Mew",
+          grading_company: "psa",
+          grade: 9,
+          cert_number: "12345",
+          estimated_value: 150,
+          image_url: "/uploads/slabs/front.jpg",
+          photos: ["/uploads/slabs/front.jpg", "/uploads/slabs/back.jpg"],
+        },
+      },
+      res,
+    );
+
+    assert.equal(res.statusCode, 201);
+    assert.equal(res.payload.image_url, "/uploads/slabs/front.jpg");
+    assert.deepEqual(res.payload.photos, [
+      "/uploads/slabs/front.jpg",
+      "/uploads/slabs/back.jpg",
+    ]);
+    assert.match(query.getCall(2).args[0], /photos/);
+    assert.equal(
+      query.getCall(2).args[1][8],
+      JSON.stringify(["/uploads/slabs/front.jpg", "/uploads/slabs/back.jpg"]),
+    );
+  } finally {
+    query.restore();
+  }
+});
+
+test("GET /api/products/:id restituisce dettagli e foto del prodotto", async () => {
+  const product = {
+    id: 31,
+    image_url: "/uploads/slabs/front.jpg",
+    photos: JSON.stringify(["/uploads/slabs/front.jpg", "/uploads/slabs/back.jpg"]),
+  };
+  const query = sinon.stub(db, "query").resolves([[product]]);
+  const res = createMockRes();
+
+  try {
+    await getProductHandler("get", "/:id")({ params: { id: "31" } }, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.payload.photos, [
+      "/uploads/slabs/front.jpg",
+      "/uploads/slabs/back.jpg",
+    ]);
+    assert.deepEqual(query.firstCall.args[1], [31]);
+  } finally {
+    query.restore();
+  }
+});
+
+test("PATCH /api/products/:id aggiorna i dettagli in transazione", async () => {
+  const product = {
+    id: 32,
+    owner_id: 2,
+    title: "Mew",
+    grading_company: "PSA",
+    grade: "9.0",
+    cert_number: "12345",
+    estimated_value: "150.00",
+    status: "available",
+    photos: null,
+    image_url: null,
+  };
+  const connection = {
+    beginTransaction: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub(),
+  };
+  connection.query.onCall(0).resolves([[product]]);
+  connection.query.onCall(1).resolves([[]]);
+  connection.query.onCall(2).resolves([{ affectedRows: 1 }]);
+  connection.query.onCall(3).resolves([[
+    { ...product, title: "Mew VMAX", owner_username: "collector" },
+  ]]);
+  const getConnection = sinon.stub(db, "getConnection").resolves(connection);
+  const res = createMockRes();
+
+  try {
+    await getProductHandler("patch", "/:id")(
+      { params: { id: "32" }, body: { owner_id: 2, title: "Mew VMAX" } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.payload.title, "Mew VMAX");
+    assert.equal(connection.query.getCall(2).args[0], "UPDATE products SET title = ? WHERE id = ?");
+    assert.deepEqual(connection.query.getCall(2).args[1], ["Mew VMAX", 32]);
+    assert.equal(connection.commit.calledOnce, true);
+    assert.equal(connection.rollback.called, false);
+  } finally {
+    getConnection.restore();
+  }
+});
+
+test("DELETE /api/products/:id elimina una carta senza scambi collegati", async () => {
+  const connection = {
+    beginTransaction: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub(),
+  };
+  connection.query.onCall(0).resolves([[
+    { id: 34, owner_id: 2, status: "available" },
+  ]]);
+  connection.query.onCall(1).resolves([[]]);
+  connection.query.onCall(2).resolves([[]]);
+  connection.query.onCall(3).resolves([[]]);
+  connection.query.onCall(4).resolves([[]]);
+  connection.query.onCall(5).resolves([{ affectedRows: 1 }]);
+  const getConnection = sinon.stub(db, "getConnection").resolves(connection);
+  const res = createMockRes();
+
+  try {
+    await getProductHandler("delete", "/:id")(
+      { params: { id: "34" }, body: { owner_id: 2 } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.payload, { id: 34, deleted: true });
+    assert.match(connection.query.getCall(5).args[0], /DELETE FROM products/);
+    assert.equal(connection.commit.calledOnce, true);
+    assert.equal(connection.release.calledOnce, true);
+  } finally {
+    getConnection.restore();
+  }
+});
+
+test("DELETE /api/products/:id restituisce 409 per una slab donata", async () => {
+  const connection = {
+    beginTransaction: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query: sinon.stub().resolves([[
+      { id: 35, owner_id: 2, status: "donated" },
+    ]]),
+  };
+  const getConnection = sinon.stub(db, "getConnection").resolves(connection);
+  const res = createMockRes();
+
+  try {
+    await getProductHandler("delete", "/:id")(
+      { params: { id: "35" }, body: { owner_id: 2 } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 409);
+    assert.equal(connection.rollback.calledOnce, true);
+    assert.equal(connection.commit.called, false);
+    assert.equal(connection.query.callCount, 1);
+  } finally {
+    getConnection.restore();
+  }
+});
+
+test("POST /api/products rifiuta riferimenti foto non validi", async () => {
+  const query = sinon.stub(db, "query");
+  const res = createMockRes();
+
+  try {
+    await getProductHandler("post", "/")(
+      {
+        body: {
+          owner_id: 2,
+          title: "Mew",
+          grading_company: "PSA",
+          grade: 9,
+          cert_number: "12345",
+          estimated_value: 150,
+          photos: "https://example.test/card.jpg",
+        },
+      },
+      res,
+    );
+
+    assert.equal(res.statusCode, 400);
+    assert.equal(query.called, false);
+  } finally {
+    query.restore();
+  }
+});
+
+test("PATCH /api/products/:id/status non può riattivare una slab donata", async () => {
+  const handler = getProductStatusHandler();
+  const connection = createStatusConnection({
+    id: 33,
+    owner_id: 2,
+    status: "donated",
+  });
+  const getConnection = sinon.stub(db, "getConnection").resolves(connection);
+  const res = createMockRes();
+
+  try {
+    await handler(
+      { params: { id: "33" }, body: { owner_id: 2, status: "available" } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 409);
+    assert.equal(connection.rollback.calledOnce, true);
+    assert.equal(connection.commit.called, false);
+    assert.equal(
+      connection.query.calledWithMatch(/UPDATE products SET status = \?/),
+      false,
+    );
+  } finally {
+    getConnection.restore();
   }
 });

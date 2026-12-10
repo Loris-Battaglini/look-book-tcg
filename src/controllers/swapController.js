@@ -3,12 +3,23 @@ const db = require("../db");
 const { clean } = require("../utils/clean");
 
 function isValidPositiveInt(value) {
+  if (typeof value !== "number" && typeof value !== "string") return false;
+  if (typeof value === "string" && !/^\d+$/.test(value.trim())) return false;
   const num = Number(value);
-  return Number.isInteger(num) && num > 0;
+  return Number.isSafeInteger(num) && num > 0;
 }
 
 function isValidDateString(value) {
-  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim());
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    return false;
+  }
+  const [year, month, day] = value.trim().split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
 }
 
 async function getSwapProducts(orderIds) {
@@ -227,6 +238,19 @@ async function getSwaps(req, res) {
     const query = req.query || {};
     const conditions = [];
     const params = [];
+    const hasDate = query.date !== undefined && String(query.date).trim() !== "";
+    const hasFrom = query.from !== undefined && String(query.from).trim() !== "";
+    const hasTo = query.to !== undefined && String(query.to).trim() !== "";
+
+    if (hasDate && (hasFrom || hasTo)) {
+      return res.status(400).json({
+        error: "Usa date oppure l'intervallo from/to, non entrambi",
+      });
+    }
+
+    if (hasFrom && hasTo && String(query.from).trim() > String(query.to).trim()) {
+      return res.status(400).json({ error: "L'intervallo date non è valido: from supera to" });
+    }
 
     if (
       query.product_id !== undefined &&
@@ -248,7 +272,7 @@ async function getSwaps(req, res) {
       params.push(Number(query.product_id));
     }
 
-    if (query.date !== undefined && String(query.date).trim() !== "") {
+    if (hasDate) {
       const dateStr = String(query.date).trim();
       if (!isValidDateString(dateStr)) {
         return res
@@ -260,7 +284,7 @@ async function getSwaps(req, res) {
       );
       params.push(`${dateStr} 00:00:00`, `${dateStr} 00:00:00`);
     } else {
-      if (query.from !== undefined && String(query.from).trim() !== "") {
+      if (hasFrom) {
         const fromStr = String(query.from).trim();
         if (!isValidDateString(fromStr)) {
           return res
@@ -271,7 +295,7 @@ async function getSwaps(req, res) {
         params.push(`${fromStr} 00:00:00`);
       }
 
-      if (query.to !== undefined && String(query.to).trim() !== "") {
+      if (hasTo) {
         const toStr = String(query.to).trim();
         if (!isValidDateString(toStr)) {
           return res
@@ -347,10 +371,13 @@ async function deleteSwap(req, res) {
   }
 
   const swapId = Number(req.params.id);
-  const connection = await db.getConnection();
+  let connection;
+  let transactionStarted = false;
 
   try {
+    connection = await db.getConnection();
     await connection.beginTransaction();
+    transactionStarted = true;
 
     const [orders] = await connection.query(
       `SELECT id, proposer_id, status
@@ -362,11 +389,13 @@ async function deleteSwap(req, res) {
 
     if (orders.length === 0) {
       await connection.rollback();
+      transactionStarted = false;
       return res.status(404).json({ error: "Proposta di scambio non trovata" });
     }
 
     if (Number(orders[0].proposer_id) !== Number(requesterId)) {
       await connection.rollback();
+      transactionStarted = false;
       return res.status(403).json({
         error: "Solo il proponente può ritirare la propria offerta",
       });
@@ -374,6 +403,7 @@ async function deleteSwap(req, res) {
 
     if (orders[0].status !== "pending") {
       await connection.rollback();
+      transactionStarted = false;
       return res.status(409).json({
         error: `Impossibile eliminare uno scambio già gestito (stato attuale: ${orders[0].status})`,
       });
@@ -409,18 +439,26 @@ async function deleteSwap(req, res) {
     await restoreProductsIfUnused(connection, negotiatingProductIds);
 
     await connection.commit();
+    transactionStarted = false;
     return res.status(200).json({
       id: swapId,
       message: "Proposta di scambio eliminata con successo",
     });
   } catch (err) {
-    await connection.rollback();
+    if (connection && transactionStarted) {
+      try {
+        await connection.rollback();
+        transactionStarted = false;
+      } catch (rollbackError) {
+        console.error("Errore rollback DELETE /api/swaps/:id:", rollbackError);
+      }
+    }
     console.error("Errore DELETE /api/swaps/:id:", err);
     return res
       .status(500)
       .json({ error: "Errore durante l'eliminazione dello scambio" });
   } finally {
-    connection.release();
+    if (connection) connection.release();
   }
 }
 

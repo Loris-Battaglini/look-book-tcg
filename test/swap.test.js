@@ -653,7 +653,7 @@ test("POST /api/swaps rifiuta la richiesta se mancano campi obbligatori", async 
 
   await handler(req, res);
 
-  assert.ok(res.statusCode >= 400 && res.statusCode < 500);
+  assert.equal(res.statusCode, 400);
 });
 
 test("POST /api/swaps blocca la proposta se una carta offerta non appartiene al proponente", async () => {
@@ -677,7 +677,7 @@ test("POST /api/swaps blocca la proposta se una carta offerta non appartiene al 
     fakeConn,
   );
 
-  assert.ok(res.statusCode >= 400 && res.statusCode < 500);
+  assert.equal(res.statusCode, 403);
   assertRolledBack(fakeConn);
 });
 
@@ -1035,10 +1035,7 @@ test("PATCH /api/swaps/:id rifiuta la modifica se ordine non e in stato pending"
     fakeConn,
   );
 
-  assert.ok(
-    res.statusCode >= 400 && res.statusCode < 500,
-    `Atteso status 4xx per ordine non pending, ricevuto ${res.statusCode}`,
-  );
+  assert.equal(res.statusCode, 409);
   assertRolledBack(fakeConn);
 });
 
@@ -1458,6 +1455,24 @@ test("GET /api/swaps restituisce 400 se product_id o date non sono validi", asyn
     );
     assert.strictEqual(resBadRange.statusCode, 400);
 
+    const resImpossibleDate = createMockRes();
+    await handler({ query: { date: "2026-02-30" } }, resImpossibleDate);
+    assert.strictEqual(resImpossibleDate.statusCode, 400);
+
+    const resReversedRange = createMockRes();
+    await handler(
+      { query: { from: "2026-12-09", to: "2026-12-08" } },
+      resReversedRange,
+    );
+    assert.strictEqual(resReversedRange.statusCode, 400);
+
+    const resConflictingFilters = createMockRes();
+    await handler(
+      { query: { date: "2026-12-08", from: "2026-12-01" } },
+      resConflictingFilters,
+    );
+    assert.strictEqual(resConflictingFilters.statusCode, 400);
+
     assert.strictEqual(queryStub.callCount, 0);
   } finally {
     queryStub.restore();
@@ -1490,6 +1505,48 @@ test("GET /api/swaps supporta l'intervallo from e to", async () => {
     assert.deepStrictEqual(res.payload, []);
   } finally {
     queryStub.restore();
+  }
+});
+
+test("POST /api/swaps rifiuta ID prodotto malformati, duplicati o sovrapposti", async () => {
+  const handler = getPostHandler(swapsRouter);
+  const getConnection = sinon.stub(db, "getConnection");
+
+  try {
+    for (const body of [
+      {
+        proposer_id: 1,
+        offered_product_ids: [11, "invalid"],
+        requested_product_ids: [21],
+      },
+      {
+        proposer_id: 1,
+        offered_product_ids: [11, 11],
+        requested_product_ids: [21],
+      },
+      {
+        proposer_id: 1,
+        offered_product_ids: [11],
+        requested_product_ids: [11],
+      },
+      {
+        proposer_id: true,
+        offered_product_ids: [11],
+        requested_product_ids: [21],
+      },
+      {
+        proposer_id: 1,
+        offered_product_ids: [true],
+        requested_product_ids: [21],
+      },
+    ]) {
+      const res = createMockRes();
+      await handler({ body }, res);
+      assert.equal(res.statusCode, 400);
+    }
+    assert.equal(getConnection.called, false);
+  } finally {
+    getConnection.restore();
   }
 });
 
