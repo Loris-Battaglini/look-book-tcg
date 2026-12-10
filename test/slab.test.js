@@ -1,0 +1,272 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const sinon = require("sinon");
+
+const { createSlabController } = require("../src/controllers/slabController");
+const {
+  createPriceEstimationService,
+} = require("../src/services/priceEstimationService");
+const {
+  createSlabRecognitionService,
+  extractCertificateFromText,
+} = require("../src/services/slabRecognitionService");
+
+function createResponse() {
+  return {
+    statusCode: 200,
+    payload: undefined,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.payload = payload;
+      return this;
+    },
+  };
+}
+
+function createIntake(overrides = {}) {
+  return {
+    id: 8,
+    owner_id: 3,
+    title: "Charizard",
+    set_name: "Base Set",
+    grading_company: "PSA",
+    grade: 9,
+    cert_number: null,
+    recognized_cert_number: "12345678",
+    photo_url: "/uploads/slabs/photo.jpg",
+    status: "awaiting_confirmation",
+    ...overrides,
+  };
+}
+
+function createController(query, overrides = {}) {
+  return createSlabController({
+    db: { query },
+    recognitionService: createSlabRecognitionService(),
+    priceEstimationService: { estimatePrice: sinon.stub() },
+    ...overrides,
+  });
+}
+
+test("slab recognition extracts labeled certificate and allows manual correction", () => {
+  assert.deepEqual(extractCertificateFromText("PSA CERT #12345678"), {
+    certNumber: "12345678",
+    confidence: 0.98,
+    candidates: ["12345678"],
+  });
+
+  const service = createSlabRecognitionService();
+  const confirmation = service.confirmCertificate({
+    recognizedCertNumber: "12345678",
+    confirmedCertNumber: "87654321",
+  });
+  assert.deepEqual(confirmation, {
+    certNumber: "87654321",
+    source: "manual",
+  });
+});
+
+test("slab recognition requests manual entry for ambiguous OCR and supports a local OCR provider", async () => {
+  const ambiguous = await createSlabRecognitionService().recognize({
+    text: "12345678 and 87654321",
+  });
+  assert.equal(ambiguous.certNumber, null);
+  assert.equal(ambiguous.requiresConfirmation, true);
+  assert.deepEqual(ambiguous.candidates, ["12345678", "87654321"]);
+
+  const provider = { recognize: sinon.stub().resolves("Certificate No. 12345678") };
+  const result = await createSlabRecognitionService({
+    ocrProvider: provider,
+  }).recognize({ imagePath: "local-image.jpg" });
+  assert.equal(result.certNumber, "12345678");
+  assert.equal(result.source, "image");
+  sinon.assert.calledOnceWithExactly(provider.recognize, "local-image.jpg");
+});
+
+test("price estimation averages enough internal sales with a transparent range", async () => {
+  const db = {
+    query: sinon.stub().resolves([
+      [{ final_value: "90.00" }, { final_value: "100.00" }, { final_value: "110.00" }],
+    ]),
+  };
+  const service = createPriceEstimationService({ db });
+  const result = await service.estimatePrice(createIntake({ status: "ready" }));
+
+  assert.deepEqual(result, {
+    averagePrice: 100,
+    minPrice: 90,
+    maxPrice: 110,
+    currency: "EUR",
+    source: "internal_sales_history",
+    mode: "historical_average",
+    sampleCount: 3,
+  });
+  assert.match(db.query.firstCall.args[0], /grading_company = \?/);
+  assert.deepEqual(db.query.firstCall.args[1], ["PSA", 9, "Charizard", "Base Set"]);
+});
+
+test("price estimation falls back to certificate catalog data or an explicit insufficient-data result", async () => {
+  const db = {
+    query: sinon.stub(),
+  };
+  db.query.onFirstCall().resolves([[{ final_value: "80.00" }]]);
+  db.query.onSecondCall().resolves([[{ estimated_value: "125.50" }]]);
+  const catalogResult = await createPriceEstimationService({ db }).estimatePrice(
+    createIntake({ status: "ready", cert_number: "12345678" }),
+  );
+  assert.equal(catalogResult.averagePrice, 125.5);
+  assert.equal(catalogResult.mode, "certificate_reference");
+  assert.equal(catalogResult.source, "internal_catalog");
+  assert.match(db.query.getCall(1).args[0], /cert_number = \?/);
+
+  const sparseDb = { query: sinon.stub().resolves([[{ final_value: "80.00" }]]) };
+  const sparseResult = await createPriceEstimationService({
+    db: sparseDb,
+  }).estimatePrice(createIntake({ status: "ready" }));
+  assert.equal(sparseResult.averagePrice, null);
+  assert.equal(sparseResult.mode, "insufficient_data");
+  assert.equal(sparseResult.sampleCount, 1);
+});
+
+test("price estimation uses a configured provider when internal history is sparse", async () => {
+  const db = { query: sinon.stub().resolves([[]]) };
+  const referenceProvider = {
+    estimate: sinon.stub().resolves({
+      averagePrice: 100,
+      minPrice: 80,
+      maxPrice: 120,
+      source: "test-reference",
+    }),
+  };
+  const slab = createIntake({ status: "ready" });
+  const result = await createPriceEstimationService({
+    db,
+    referenceProvider,
+  }).estimatePrice(slab);
+
+  assert.equal(result.mode, "configured_provider");
+  assert.equal(result.source, "test-reference");
+  sinon.assert.calledOnceWithExactly(referenceProvider.estimate, slab);
+});
+
+test("GET slab intakes validates owner and applies a prepared status filter", async () => {
+  const query = sinon.stub().resolves([[createIntake()]]);
+  const controller = createController(query);
+  const res = createResponse();
+  await controller.list(
+    { query: { owner_id: "3", status: "awaiting_confirmation" } },
+    res,
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.payload.length, 1);
+  assert.match(query.firstCall.args[0], /owner_id = \? AND status = \?/);
+  assert.deepEqual(query.firstCall.args[1], [3, "awaiting_confirmation"]);
+});
+
+test("POST slab intake creates a draft after validating its owner", async () => {
+  const query = sinon.stub();
+  query.onFirstCall().resolves([[{ id: 3 }]]);
+  query.onSecondCall().resolves([{ insertId: 8 }]);
+  const controller = createController(query);
+  const res = createResponse();
+  await controller.create(
+    {
+      body: {
+        owner_id: "3",
+        title: " Charizard ",
+        set_name: " Base Set ",
+        grading_company: "psa",
+        grade: "9",
+      },
+    },
+    res,
+  );
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.payload.status, "to_photograph");
+  assert.equal(res.payload.grading_company, "PSA");
+  assert.deepEqual(query.secondCall.args[1], [3, "Charizard", "Base Set", "PSA", 9]);
+});
+
+test("photo upload stores recognition as unconfirmed and removes the new file on database failure", async () => {
+  const query = sinon.stub();
+  query.onFirstCall().resolves([[createIntake({ photo_url: null })]]);
+  query.onSecondCall().resolves([{ affectedRows: 1 }]);
+  const controller = createController(query);
+  const res = createResponse();
+  await controller.uploadPhoto(
+    {
+      params: { id: "8" },
+      body: { owner_id: "3", ocr_text: "PSA Cert 12345678" },
+      file: { path: "C:\\uploads\\new.jpg", filename: "new.jpg" },
+    },
+    res,
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.payload.status, "awaiting_confirmation");
+  assert.equal(res.payload.requires_confirmation, true);
+  assert.equal(query.secondCall.args[1][1], "12345678");
+  assert.equal(query.secondCall.args[1][2], 8);
+
+  const removeUpload = sinon.stub().resolves();
+  const failedQuery = sinon.stub().rejects(new Error("database unavailable"));
+  const failedController = createController(failedQuery, { removeUpload });
+  const failedRes = createResponse();
+  await failedController.uploadPhoto(
+    {
+      params: { id: "8" },
+      body: { owner_id: "3" },
+      file: { path: "C:\\uploads\\failed.jpg", filename: "failed.jpg" },
+    },
+    failedRes,
+  );
+  assert.equal(failedRes.statusCode, 500);
+  sinon.assert.calledOnceWithExactly(removeUpload, "C:\\uploads\\failed.jpg");
+});
+
+test("certificate confirmation and price endpoint require an owned, ready intake", async () => {
+  const query = sinon.stub();
+  query.onCall(0).resolves([[createIntake()]]);
+  query.onCall(1).resolves([[]]);
+  query.onCall(2).resolves([[]]);
+  query.onCall(3).resolves([{ affectedRows: 1 }]);
+  query.onCall(4).resolves([[createIntake({ status: "ready", cert_number: "87654321" })]]);
+  const estimator = {
+    estimatePrice: sinon.stub().resolves({
+      averagePrice: null,
+      minPrice: null,
+      maxPrice: null,
+      currency: "EUR",
+      source: "unavailable",
+      mode: "insufficient_data",
+      sampleCount: 0,
+    }),
+  };
+  const controller = createController(query, {
+    priceEstimationService: estimator,
+  });
+
+  const confirmRes = createResponse();
+  await controller.confirmCertificate(
+    {
+      params: { id: "8" },
+      body: { owner_id: "3", cert_number: "87654321" },
+    },
+    confirmRes,
+  );
+  assert.equal(confirmRes.statusCode, 200);
+  assert.equal(confirmRes.payload.status, "ready");
+  assert.equal(confirmRes.payload.cert_source, "manual");
+  assert.deepEqual(query.getCall(3).args[1], ["87654321", 8, 3]);
+
+  const estimateRes = createResponse();
+  await controller.estimate({ params: { id: "8" }, query: { owner_id: "3" } }, estimateRes);
+  assert.equal(estimateRes.statusCode, 200);
+  assert.equal(estimateRes.payload.mode, "insufficient_data");
+  sinon.assert.calledOnce(estimator.estimatePrice);
+});

@@ -9,6 +9,10 @@ const PORT = process.env.PORT || 3000;
 // Permette a Express di leggere il JSON inviato nelle richieste POST / PUT / PATCH
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "..", "public")));
+app.use(
+  "/uploads/slabs",
+  express.static(path.join(__dirname, "..", "uploads", "slabs")),
+);
 
 // Rotta di test: controlla che il server e il database rispondano
 app.get("/api/health", async (req, res) => {
@@ -31,6 +35,9 @@ app.use("/api/users", usersRouter);
 
 const productsRouter = require("./routes/products");
 app.use("/api/products", productsRouter);
+
+const slabsRouter = require("./routes/slabs");
+app.use("/api/slabs", slabsRouter);
 
 const swapsRouter = require("./routes/swap");
 app.use("/api/swaps", swapsRouter);

@@ -277,7 +277,8 @@
 
       .user-list,
       .product-list,
-      .collection-list {
+      .collection-list,
+      .slab-intake-list {
         display: grid;
         gap: 0.55rem;
       }
@@ -446,6 +447,24 @@
         color: #ffb0a5;
       }
 
+      .status-to_photograph {
+        border-color: #675f50;
+        background: #302d27;
+        color: #d1c7b3;
+      }
+
+      .status-awaiting_confirmation {
+        border-color: #85642b;
+        background: #3b2e18;
+        color: #f4cb70;
+      }
+
+      .status-ready {
+        border-color: #347654;
+        background: #173a29;
+        color: #8fe0b3;
+      }
+
       .grade-chip {
         border-color: #8e6d325c;
         background: #d7a94b12;
@@ -459,6 +478,33 @@
         color: var(--muted);
         font-size: 0.82rem;
         text-align: center;
+      }
+
+      .slab-intake-card {
+        display: grid;
+        gap: 0.75rem;
+        padding: 0.8rem;
+        border: 1px solid #ffffff0d;
+        border-radius: 9px;
+        background: var(--surface-raised);
+      }
+
+      .slab-intake-photo {
+        display: block;
+        width: min(100%, 22rem);
+        max-height: 18rem;
+        object-fit: contain;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #11110f;
+      }
+
+      .slab-estimate {
+        padding: 0.65rem;
+        border-radius: 8px;
+        background: #d7a94b12;
+        color: var(--gold-bright);
+        font-size: 0.82rem;
       }
 
       form {
@@ -747,6 +793,73 @@
             </div>
           </section>
 
+          <section class="panel" aria-labelledby="slab-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="slab-title">Slab da fotografare</h2>
+                <p>
+                  Bozze separate dalle carte in scambio: carica la foto, verifica
+                  il certificato e richiedi una stima.
+                </p>
+              </div>
+            </div>
+            <form id="slabFilterForm">
+              <div class="field-grid">
+                <div class="field">
+                  <label for="slabOwnerId">ID proprietario</label>
+                  <input id="slabOwnerId" type="number" min="1" required />
+                </div>
+                <div class="field">
+                  <label for="slabStatusFilter">Stato intake</label>
+                  <select id="slabStatusFilter">
+                    <option value="">Tutti</option>
+                    <option value="to_photograph">Da fotografare</option>
+                    <option value="awaiting_confirmation">Da confermare</option>
+                    <option value="ready">Pronta</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit">Carica bozze</button>
+              </div>
+            </form>
+
+            <form id="createSlabForm">
+              <h3>Nuova bozza slab</h3>
+              <div class="field-grid">
+                <div class="field full">
+                  <label for="slabTitle">Carta</label>
+                  <input id="slabTitle" required maxlength="150" />
+                </div>
+                <div class="field">
+                  <label for="slabSetName">Set (facoltativo)</label>
+                  <input id="slabSetName" maxlength="100" />
+                </div>
+                <div class="field">
+                  <label for="slabGradingCompany">Casa di grading</label>
+                  <input id="slabGradingCompany" required maxlength="20" placeholder="Es. PSA" />
+                </div>
+                <div class="field">
+                  <label for="slabGrade">Voto</label>
+                  <input id="slabGrade" type="number" min="0.1" max="10" step="0.1" required />
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit">Crea bozza</button>
+              </div>
+            </form>
+
+            <div class="data-block">
+              <div class="subheading">
+                <h3>Le tue bozze</h3>
+                <span class="count" id="slabCount">0</span>
+              </div>
+              <div class="slab-intake-list" id="slabIntakeList">
+                <div class="empty-state">Inserisci l’ID proprietario e carica le bozze.</div>
+              </div>
+            </div>
+          </section>
+
           <section class="panel" aria-labelledby="list-swaps-title">
             <div class="panel-heading">
               <div>
@@ -1001,6 +1114,9 @@
         accepted: "Accettato",
         rejected: "Rifiutato",
         expired: "Scaduto",
+        to_photograph: "Da fotografare",
+        awaiting_confirmation: "Da confermare",
+        ready: "Pronta",
       };
 
       function showResponse(status, payload, isSuccess) {
@@ -1030,7 +1146,9 @@
       async function requestApi(url, options = {}) {
         const requestOptions = { method: options.method || "GET" };
         const displayResponse = options.displayResponse !== false;
-        if (options.body !== undefined) {
+        if (options.formData !== undefined) {
+          requestOptions.body = options.formData;
+        } else if (options.body !== undefined) {
           requestOptions.headers = { "Content-Type": "application/json" };
           requestOptions.body = JSON.stringify(options.body);
         }
@@ -1182,6 +1300,105 @@
         productList.replaceChildren(...cards);
       }
 
+      function renderSlabIntakes(intakes) {
+        document.getElementById("slabCount").textContent = String(intakes.length);
+        const container = document.getElementById("slabIntakeList");
+        if (!intakes.length) {
+          renderEmpty(container, "Nessuna bozza slab trovata per questo proprietario.");
+          return;
+        }
+
+        const cards = intakes.map((intake) => {
+          const card = makeElement("article", "slab-intake-card");
+          card.dataset.slabId = String(intake.id);
+          card.dataset.ownerId = String(intake.owner_id);
+          const heading = makeElement("div", "product-topline");
+          heading.append(
+            makeElement("strong", "product-title", intake.title || "Slab senza titolo"),
+            makeElement(
+              "span",
+              `badge status-${intake.status}`,
+              statusLabels[intake.status] || intake.status,
+            ),
+          );
+          card.append(heading);
+          card.append(
+            makeElement(
+              "div",
+              "meta-line",
+              `#${intake.id} · ${intake.grading_company} ${intake.grade}` +
+                (intake.set_name ? ` · ${intake.set_name}` : ""),
+            ),
+          );
+
+          if (intake.photo_url) {
+            const image = makeElement("img", "slab-intake-photo");
+            image.src = intake.photo_url;
+            image.alt = `Foto slab ${intake.title || intake.id}`;
+            card.append(image);
+          }
+          if (intake.recognized_cert_number) {
+            card.append(
+              makeElement(
+                "div",
+                "meta-line",
+                `Codice rilevato: ${intake.recognized_cert_number}`,
+              ),
+            );
+          }
+          if (intake.cert_number) {
+            card.append(
+              makeElement("div", "meta-line", `Codice confermato: ${intake.cert_number}`),
+            );
+          }
+
+          const photoField = makeElement("div", "field");
+          const photoLabel = makeElement("label", "", "Foto slab (JPEG, PNG o WebP; max 5 MB)");
+          const photoInput = makeElement("input");
+          photoInput.type = "file";
+          photoInput.accept = "image/jpeg,image/png,image/webp";
+          photoInput.dataset.slabPhoto = "true";
+          photoLabel.append(photoInput);
+          photoField.append(photoLabel);
+          const actions = makeElement("div", "form-actions");
+          const actionItems = [["upload", "Carica foto"]];
+          if (intake.status === "awaiting_confirmation") {
+            const certificateField = makeElement("div", "field");
+            const certificateLabel = makeElement(
+              "label",
+              "",
+              "Conferma o inserisci il certificato",
+            );
+            const certificateInput = makeElement("input");
+            certificateInput.type = "text";
+            certificateInput.maxLength = 50;
+            certificateInput.value =
+              intake.cert_number || intake.recognized_cert_number || "";
+            certificateInput.placeholder = "Codice certificato";
+            certificateInput.dataset.slabCertificate = "true";
+            certificateLabel.append(certificateInput);
+            certificateField.append(certificateLabel);
+            card.append(certificateField);
+            actionItems.push(["confirm", "Conferma codice"]);
+          }
+          if (intake.status === "ready") {
+            actionItems.push(["estimate", "Stima prezzo"]);
+          }
+          for (const [action, label] of actionItems) {
+            const button = makeElement("button", "secondary", label);
+            button.type = "button";
+            button.dataset.slabAction = action;
+            actions.append(button);
+          }
+          card.append(photoField, actions);
+          const estimate = makeElement("div", "slab-estimate");
+          estimate.hidden = true;
+          card.append(estimate);
+          return card;
+        });
+        container.replaceChildren(...cards);
+      }
+
       function renderCollections(products, users) {
         document.getElementById("collectionCount").textContent = String(
           products.length,
@@ -1310,6 +1527,23 @@
         );
       }
 
+      async function refreshSlabs() {
+        const ownerValue = document.getElementById("slabOwnerId").value.trim();
+        if (!ownerValue) return;
+        try {
+          const ownerId = requiredId(ownerValue, "ID proprietario");
+          const params = new URLSearchParams({ owner_id: String(ownerId) });
+          const status = document.getElementById("slabStatusFilter").value;
+          if (status) params.set("status", status);
+          const result = await requestApi(`/api/slabs?${params}`);
+          if (result?.ok) {
+            renderSlabIntakes(Array.isArray(result.payload) ? result.payload : []);
+          }
+        } catch (error) {
+          showLocalError(error);
+        }
+      }
+
       function parseProductIds(value) {
         if (!value.trim()) return [];
         const values = value
@@ -1379,6 +1613,105 @@
         .getElementById("clearProductFilters")
         .addEventListener("click", () => {
           document.getElementById("productFilterForm").reset();
+        });
+
+      document
+        .getElementById("slabFilterForm")
+        .addEventListener("submit", async (event) => {
+          event.preventDefault();
+          await refreshSlabs();
+        });
+
+      document
+        .getElementById("createSlabForm")
+        .addEventListener("submit", async (event) => {
+          event.preventDefault();
+          try {
+            const ownerId = requiredId(
+              document.getElementById("slabOwnerId").value,
+              "ID proprietario",
+            );
+            const result = await requestApi("/api/slabs", {
+              method: "POST",
+              body: {
+                owner_id: ownerId,
+                title: document.getElementById("slabTitle").value.trim(),
+                set_name: document.getElementById("slabSetName").value.trim(),
+                grading_company: document
+                  .getElementById("slabGradingCompany")
+                  .value.trim(),
+                grade: Number(document.getElementById("slabGrade").value),
+              },
+            });
+            if (result?.ok) {
+              document.getElementById("createSlabForm").reset();
+              await refreshSlabs();
+            }
+          } catch (error) {
+            showLocalError(error);
+          }
+        });
+
+      document
+        .getElementById("slabIntakeList")
+        .addEventListener("click", async (event) => {
+          const button =
+            event.target instanceof Element
+              ? event.target.closest("button[data-slab-action]")
+              : null;
+          if (!button) return;
+          const card = button.closest("[data-slab-id]");
+          if (!card) return;
+
+          button.disabled = true;
+          try {
+            const slabId = requiredId(card.dataset.slabId, "ID slab");
+            const ownerId = requiredId(card.dataset.ownerId, "ID proprietario");
+            if (button.dataset.slabAction === "upload") {
+              const fileInput = card.querySelector("input[data-slab-photo]");
+              const file = fileInput.files?.[0];
+              if (!file) throw new Error("Seleziona prima una foto della slab.");
+              const formData = new FormData();
+              formData.append("owner_id", String(ownerId));
+              formData.append("photo", file);
+              const result = await requestApi(`/api/slabs/${slabId}/photo`, {
+                method: "POST",
+                formData,
+              });
+              if (result?.ok) await refreshSlabs();
+              return;
+            }
+            if (button.dataset.slabAction === "confirm") {
+              const certNumber = card
+                .querySelector("input[data-slab-certificate]")
+                .value.trim();
+              const result = await requestApi(`/api/slabs/${slabId}/confirm`, {
+                method: "PATCH",
+                body: { owner_id: ownerId, cert_number: certNumber },
+              });
+              if (result?.ok) await refreshSlabs();
+              return;
+            }
+            const params = new URLSearchParams({ owner_id: String(ownerId) });
+            const result = await requestApi(
+              `/api/slabs/${slabId}/estimate?${params}`,
+            );
+            if (result?.ok) {
+              const estimate = card.querySelector(".slab-estimate");
+              const payload = result.payload;
+              estimate.textContent =
+                payload.averagePrice === null
+                  ? `Stima non disponibile · ${payload.message || payload.mode}`
+                  : `Media ${currencyFormatter.format(payload.averagePrice)} · ` +
+                    `range ${currencyFormatter.format(payload.minPrice)}–` +
+                    `${currencyFormatter.format(payload.maxPrice)} · ${payload.source}`;
+              estimate.hidden = false;
+            }
+          } catch (error) {
+            showLocalError(error);
+          } finally {
+            button.disabled = false;
+          }
         });
 
       document

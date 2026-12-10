@@ -110,3 +110,22 @@ SET @swap_status_created_index_sql = IF(
 PREPARE swap_status_created_index_stmt FROM @swap_status_created_index_sql;
 EXECUTE swap_status_created_index_stmt;
 DEALLOCATE PREPARE swap_status_created_index_stmt;
+
+CREATE TABLE IF NOT EXISTS slab_intakes (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  owner_id INT NOT NULL,
+  title VARCHAR(150) NOT NULL,
+  set_name VARCHAR(100) NULL,
+  grading_company VARCHAR(20) NOT NULL,
+  grade DECIMAL(3,1) NOT NULL,
+  cert_number VARCHAR(50) NULL,
+  recognized_cert_number VARCHAR(50) NULL,
+  photo_url VARCHAR(255) NULL,
+  status ENUM('to_photograph', 'awaiting_confirmation', 'ready') NOT NULL DEFAULT 'to_photograph',
+  cert_confirmed_at TIMESTAMP NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_slab_intakes_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE INDEX uq_slab_intakes_certificate (grading_company, cert_number),
+  INDEX idx_slab_intakes_owner_status (owner_id, status, created_at)
+);
