@@ -100,49 +100,91 @@ test("slab recognition requests manual entry for ambiguous OCR and supports a lo
   sinon.assert.calledOnceWithExactly(provider.recognize, "local-image.jpg");
 });
 
-test("price estimation averages enough internal sales with a transparent range", async () => {
+test("price estimation averages exact completed sales and reports source and sample size", async () => {
   const db = {
     query: sinon.stub().resolves([
-      [{ final_value: "90.00" }, { final_value: "100.00" }, { final_value: "110.00" }],
+      [
+        { price: "90.00", grade: 9, grading_company: "PSA" },
+        { price: "100.00", grade: 9, grading_company: "PSA" },
+        { price: "110.00", grade: 9, grading_company: "PSA" },
+      ],
     ]),
   };
   const service = createPriceEstimationService({ db });
   const result = await service.estimatePrice(createIntake({ status: "ready" }));
 
-  assert.deepEqual(result, {
-    averagePrice: 100,
-    minPrice: 90,
-    maxPrice: 110,
-    currency: "EUR",
-    source: "internal_sales_history",
-    mode: "historical_average",
-    sampleCount: 3,
-  });
-  assert.match(db.query.firstCall.args[0], /grading_company = \?/);
-  assert.deepEqual(db.query.firstCall.args[1], ["PSA", 9, "Charizard", "Base Set"]);
+  assert.equal(result.averagePrice, 100);
+  assert.equal(result.average_price, 100);
+  assert.equal(result.estimated_price, 100);
+  assert.equal(result.minPrice, 90);
+  assert.equal(result.maxPrice, 110);
+  assert.equal(result.source, "internal_completed_sales");
+  assert.equal(result.mode, "exact_historical_average");
+  assert.equal(result.sample_size, 3);
+  assert.equal(result.fallback, false);
+  assert.equal(result.formula, "sum(products.final_value) / sample_size");
+  assert.match(db.query.firstCall.args[0], /status = 'completed'/);
+  assert.match(db.query.firstCall.args[0], /set_name <=> \?/);
+  assert.deepEqual(db.query.firstCall.args[1], ["Charizard", "Base Set"]);
 });
 
-test("price estimation falls back to certificate catalog data or an explicit insufficient-data result", async () => {
+test("price estimation adapts similar completed sales for grade and grading company", async () => {
+  const db = {
+    query: sinon.stub().resolves([
+      [
+        { price: "100.00", grade: 8, grading_company: "PSA" },
+        { price: "120.00", grade: 10, grading_company: "BGS" },
+      ],
+    ]),
+  };
+  const service = createPriceEstimationService({ db });
+  const result = await service.estimatePrice(
+    createIntake({ status: "ready", grade: 10 }),
+  );
+
+  assert.equal(result.averagePrice, 132.13);
+  assert.equal(result.source, "internal_completed_sales");
+  assert.equal(result.mode, "limited_adjusted_historical_average");
+  assert.equal(result.sample_size, 2);
+  assert.equal(result.fallback, false);
+  assert.match(result.formula, /target_grade \/ sample_grade/);
+  assert.match(result.formula, /0\.9/);
+  assert.deepEqual(db.query.firstCall.args[1], ["Charizard", "Base Set"]);
+});
+
+test("price estimation uses exact catalog references before the characteristic fallback", async () => {
   const db = {
     query: sinon.stub(),
   };
-  db.query.onFirstCall().resolves([[{ final_value: "80.00" }]]);
-  db.query.onSecondCall().resolves([[{ estimated_value: "125.50" }]]);
+  db.query.onFirstCall().resolves([[]]);
+  db.query.onSecondCall().resolves([
+    [
+      { price: "125.50", grade: 9, grading_company: "PSA" },
+      { price: "100.00", grade: 9, grading_company: "PSA" },
+    ],
+  ]);
   const catalogResult = await createPriceEstimationService({ db }).estimatePrice(
     createIntake({ status: "ready", cert_number: "12345678" }),
   );
-  assert.equal(catalogResult.averagePrice, 125.5);
-  assert.equal(catalogResult.mode, "certificate_reference");
+  assert.equal(catalogResult.averagePrice, 112.75);
+  assert.equal(catalogResult.mode, "exact_catalog_reference");
   assert.equal(catalogResult.source, "internal_catalog");
-  assert.match(db.query.getCall(1).args[0], /cert_number = \?/);
+  assert.equal(catalogResult.sample_size, 2);
+  assert.equal(catalogResult.fallback, true);
+  assert.match(db.query.getCall(1).args[0], /estimated_value > 0/);
 
-  const sparseDb = { query: sinon.stub().resolves([[{ final_value: "80.00" }]]) };
-  const sparseResult = await createPriceEstimationService({
+  const sparseDb = { query: sinon.stub().resolves([[]]) };
+  const fallbackResult = await createPriceEstimationService({
     db: sparseDb,
-  }).estimatePrice(createIntake({ status: "ready" }));
-  assert.equal(sparseResult.averagePrice, null);
-  assert.equal(sparseResult.mode, "insufficient_data");
-  assert.equal(sparseResult.sampleCount, 1);
+    fallbackBasePrice: 25,
+  }).estimatePrice(createIntake({ status: "ready", grade: 8 }));
+  assert.equal(fallbackResult.averagePrice, 16);
+  assert.equal(fallbackResult.estimated_price, 16);
+  assert.equal(fallbackResult.source, "characteristic_fallback");
+  assert.equal(fallbackResult.mode, "heuristic_fallback");
+  assert.equal(fallbackResult.sample_size, 0);
+  assert.equal(fallbackResult.fallback, true);
+  assert.match(fallbackResult.formula, /fallback_base_price \* \(grade \/ 10\)\^2/);
 });
 
 test("price estimation uses a configured provider when internal history is sparse", async () => {
@@ -163,7 +205,14 @@ test("price estimation uses a configured provider when internal history is spars
 
   assert.equal(result.mode, "configured_provider");
   assert.equal(result.source, "test-reference");
-  sinon.assert.calledOnceWithExactly(referenceProvider.estimate, slab);
+  assert.equal(result.fallback, false);
+  assert.equal(result.sample_size, 0);
+  sinon.assert.calledOnceWithExactly(referenceProvider.estimate, {
+    title: slab.title,
+    set_name: slab.set_name,
+    grading_company: slab.grading_company,
+    grade: slab.grade,
+  });
 });
 
 test("GET slab intakes validates owner and applies a prepared status filter", async () => {
