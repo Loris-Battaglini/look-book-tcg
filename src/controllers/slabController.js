@@ -5,6 +5,7 @@ const intakeStatuses = new Set([
   "to_photograph",
   "awaiting_confirmation",
   "ready",
+  "published",
 ]);
 const intakeColumns = `
   id,
@@ -194,6 +195,11 @@ function createSlabController({
       if (!intake) {
         return res.status(404).json({ error: "Bozza slab non trovata" });
       }
+      if (intake.status === "published") {
+        return res.status(409).json({
+          error: "Una slab pubblicata non può più essere modificata",
+        });
+      }
 
       let recognition;
       let recognitionWarning = null;
@@ -372,7 +378,152 @@ function createSlabController({
     }
   }
 
-  return { list, create, uploadPhoto, confirmCertificate, estimate };
+  async function publish(req, res) {
+    const intakeId = Number(req.params.id);
+    const ownerId = Number(req.body?.owner_id);
+    const productStatus = req.body?.status;
+    const submittedPrice = req.body?.estimated_value;
+    const hasSubmittedPrice =
+      submittedPrice !== undefined &&
+      submittedPrice !== null &&
+      String(submittedPrice).trim() !== "";
+    const selectedPrice = hasSubmittedPrice ? Number(submittedPrice) : null;
+
+    if (
+      !isPositiveInteger(intakeId) ||
+      !isPositiveInteger(ownerId) ||
+      !["available", "in_collection"].includes(productStatus) ||
+      (hasSubmittedPrice &&
+        (!Number.isFinite(selectedPrice) ||
+          selectedPrice <= 0 ||
+          selectedPrice > 99999999.99))
+    ) {
+      return res.status(400).json({
+        error:
+          "Inserisci proprietario, destinazione e prezzo validi (il prezzo è facoltativo)",
+      });
+    }
+
+    let connection;
+    let transactionStarted = false;
+    try {
+      connection = await db.getConnection();
+      await connection.beginTransaction();
+      transactionStarted = true;
+
+      const [rows] = await connection.query(
+        `SELECT ${intakeColumns}
+         FROM slab_intakes
+         WHERE id = ? AND owner_id = ?
+         FOR UPDATE`,
+        [intakeId, ownerId],
+      );
+      const intake = rows[0];
+      if (!intake) {
+        await connection.rollback();
+        transactionStarted = false;
+        return res.status(404).json({ error: "Bozza slab non trovata" });
+      }
+      if (intake.status !== "ready") {
+        await connection.rollback();
+        transactionStarted = false;
+        return res.status(409).json({
+          error: "Solo una slab pronta può essere pubblicata",
+          status: intake.status,
+        });
+      }
+      if (!intake.cert_number || !intake.photo_url) {
+        await connection.rollback();
+        transactionStarted = false;
+        return res.status(409).json({
+          error: "La slab deve avere foto e certificato confermato",
+        });
+      }
+
+      let estimatedValue = selectedPrice;
+      if (estimatedValue === null) {
+        const estimateResult = await priceEstimationService.estimatePrice(
+          intake,
+          connection.query.bind(connection),
+        );
+        estimatedValue = estimateResult.averagePrice;
+      }
+      if (!Number.isFinite(estimatedValue) || estimatedValue <= 0) {
+        await connection.rollback();
+        transactionStarted = false;
+        return res.status(409).json({
+          error:
+            "Stima non disponibile: inserisci un prezzo scelto prima di pubblicare",
+        });
+      }
+
+      const [result] = await connection.query(
+        `INSERT INTO products
+          (owner_id, title, set_name, grading_company, grade, cert_number,
+           estimated_value, image_url, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          ownerId,
+          intake.title,
+          intake.set_name,
+          intake.grading_company,
+          intake.grade,
+          intake.cert_number,
+          estimatedValue,
+          intake.photo_url,
+          productStatus,
+        ],
+      );
+
+      const [updateResult] = await connection.query(
+        `UPDATE slab_intakes
+         SET status = 'published'
+         WHERE id = ? AND owner_id = ? AND status = 'ready'`,
+        [intakeId, ownerId],
+      );
+      if (updateResult.affectedRows !== 1) {
+        await connection.rollback();
+        transactionStarted = false;
+        return res.status(409).json({
+          error: "La bozza è stata aggiornata da un'altra richiesta",
+        });
+      }
+
+      await connection.commit();
+      transactionStarted = false;
+      return res.status(201).json({
+        id: result.insertId,
+        slab_intake_id: intakeId,
+        owner_id: ownerId,
+        title: intake.title,
+        grading_company: intake.grading_company,
+        grade: intake.grade,
+        cert_number: intake.cert_number,
+        image_url: intake.photo_url,
+        estimated_value: estimatedValue,
+        status: productStatus,
+      });
+    } catch (error) {
+      if (transactionStarted) {
+        try {
+          await connection.rollback();
+        } catch (rollbackError) {
+          console.error("Errore rollback pubblicazione slab:", rollbackError);
+        }
+      }
+      if (error.code === "ER_DUP_ENTRY") {
+        return res.status(409).json({
+          error: "Questo certificato è già associato a una carta registrata",
+        });
+      }
+      console.error("Errore POST /api/slabs/:id/publish:", error);
+      return res.status(500).json({ error: "Errore nella pubblicazione della slab" });
+    } finally {
+      if (connection) connection.release();
+    }
+  }
+
+  return { list, create, uploadPhoto, confirmCertificate, estimate, publish };
 }
 
 module.exports = { createSlabController };

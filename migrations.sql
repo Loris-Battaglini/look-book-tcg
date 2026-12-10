@@ -21,6 +21,7 @@ CREATE TABLE products (
   grading_company VARCHAR(20) NOT NULL,
   grade DECIMAL(3,1) NOT NULL,
   cert_number VARCHAR(50) NOT NULL,
+  image_url VARCHAR(255) NULL,
   estimated_value DECIMAL(10,2) NOT NULL,
   notes TEXT,
   status ENUM('available', 'in_negotiation', 'in_collection', 'completed') DEFAULT 'available',
@@ -121,7 +122,7 @@ CREATE TABLE IF NOT EXISTS slab_intakes (
   cert_number VARCHAR(50) NULL,
   recognized_cert_number VARCHAR(50) NULL,
   photo_url VARCHAR(255) NULL,
-  status ENUM('to_photograph', 'awaiting_confirmation', 'ready') NOT NULL DEFAULT 'to_photograph',
+  status ENUM('to_photograph', 'awaiting_confirmation', 'ready', 'published') NOT NULL DEFAULT 'to_photograph',
   cert_confirmed_at TIMESTAMP NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -129,3 +130,24 @@ CREATE TABLE IF NOT EXISTS slab_intakes (
   UNIQUE INDEX uq_slab_intakes_certificate (grading_company, cert_number),
   INDEX idx_slab_intakes_owner_status (owner_id, status, created_at)
 );
+
+SET @products_image_url_exists = (
+ SELECT COUNT(*)
+ FROM information_schema.columns
+ WHERE table_schema = DATABASE()
+   AND table_name = 'products'
+   AND column_name = 'image_url'
+);
+SET @products_image_url_sql = IF(
+ @products_image_url_exists = 0,
+ 'ALTER TABLE products ADD COLUMN image_url VARCHAR(255) NULL AFTER cert_number',
+ 'SELECT 1'
+);
+PREPARE products_image_url_stmt FROM @products_image_url_sql;
+EXECUTE products_image_url_stmt;
+DEALLOCATE PREPARE products_image_url_stmt;
+
+ALTER TABLE slab_intakes
+ MODIFY COLUMN status
+   ENUM('to_photograph', 'awaiting_confirmation', 'ready', 'published')
+   NOT NULL DEFAULT 'to_photograph';

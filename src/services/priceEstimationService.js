@@ -64,7 +64,7 @@ function createPriceEstimationService({
     throw new TypeError("minimumSamples deve essere un intero positivo");
   }
 
-  async function estimatePrice(slab) {
+  async function estimatePrice(slab, query = db.query.bind(db)) {
     const conditions = [
       "status = 'completed'",
       "final_value IS NOT NULL",
@@ -83,7 +83,7 @@ function createPriceEstimationService({
       params.push(slab.set_name);
     }
 
-    const [sales] = await db.query(
+    const [sales] = await query(
       `SELECT final_value
        FROM products
        WHERE ${conditions.join(" AND ")}
@@ -111,7 +111,7 @@ function createPriceEstimationService({
     }
 
     if (slab.cert_number) {
-      const [catalogRows] = await db.query(
+      const [catalogRows] = await query(
         `SELECT estimated_value
          FROM products
          WHERE grading_company = ? AND cert_number = ?

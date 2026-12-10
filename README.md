@@ -83,11 +83,12 @@ API RESTful per la gestione di scambi di carte collezionabili (Trading Card Game
 
 ### Intake slab
 
-- `GET /api/slabs?owner_id=...&status=...` — Elenca le bozze dell'utente; gli stati sono `to_photograph`, `awaiting_confirmation` e `ready`.
+- `GET /api/slabs?owner_id=...&status=...` — Elenca le bozze dell'utente; gli stati sono `to_photograph`, `awaiting_confirmation`, `ready` e `published`.
 - `POST /api/slabs` — Crea una bozza con `owner_id`, `title`, `grading_company`, `grade` e `set_name` facoltativo.
 - `POST /api/slabs/:id/photo` — Carica un campo multipart `photo` (JPEG, PNG o WebP, massimo 5 MB) e `owner_id`. L'OCR può restituire candidati, ma non conferma automaticamente il certificato.
 - `PATCH /api/slabs/:id/confirm` — Conferma o corregge `cert_number` con `owner_id`.
 - `GET /api/slabs/:id/estimate?owner_id=...` — Restituisce media, range, fonte e modalità della stima. Senza dati sufficienti i valori sono `null`.
+- `POST /api/slabs/:id/publish` — Promuove una bozza `ready` in `products`; invia `owner_id`, `status` (`in_collection` o `available`) e, facoltativamente, `estimated_value` per indicare un prezzo scelto.
 
 ### Ordini di scambio (`/api/swaps`, alias `/api/swap`)
 

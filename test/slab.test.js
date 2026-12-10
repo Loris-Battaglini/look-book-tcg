@@ -51,6 +51,20 @@ function createController(query, overrides = {}) {
   });
 }
 
+function createPublishConnection(intake) {
+  const query = sinon.stub();
+  query.onFirstCall().resolves([[intake]]);
+  query.onSecondCall().resolves([{ insertId: 19 }]);
+  query.onThirdCall().resolves([{ affectedRows: 1 }]);
+  return {
+    beginTransaction: sinon.stub().resolves(),
+    commit: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    release: sinon.stub(),
+    query,
+  };
+}
+
 test("slab recognition extracts labeled certificate and allows manual correction", () => {
   assert.deepEqual(extractCertificateFromText("PSA CERT #12345678"), {
     certNumber: "12345678",
@@ -269,4 +283,86 @@ test("certificate confirmation and price endpoint require an owned, ready intake
   assert.equal(estimateRes.statusCode, 200);
   assert.equal(estimateRes.payload.mode, "insufficient_data");
   sinon.assert.calledOnce(estimator.estimatePrice);
+});
+
+for (const [status, description] of [
+  ["in_collection", "collezione"],
+  ["available", "vetrina"],
+]) {
+  test(`POST slab publish promuove la slab pronta in ${description}`, async () => {
+    const connection = createPublishConnection(
+      createIntake({ status: "ready", cert_number: "12345678" }),
+    );
+    const estimatePrice = sinon.stub().resolves({ averagePrice: 104.5 });
+    const query = sinon.stub();
+    const controller = createController(query, {
+      db: {
+        query,
+        getConnection: sinon.stub().resolves(connection),
+      },
+      priceEstimationService: { estimatePrice },
+    });
+    const res = createResponse();
+    await controller.publish(
+      {
+        params: { id: "8" },
+        body: {
+          owner_id: "3",
+          status,
+          ...(status === "available" ? { estimated_value: "125.00" } : {}),
+        },
+      },
+      res,
+    );
+
+    assert.equal(res.statusCode, 201);
+    assert.equal(res.payload.status, status);
+    assert.equal(res.payload.image_url, "/uploads/slabs/photo.jpg");
+    assert.equal(res.payload.cert_number, "12345678");
+    assert.equal(res.payload.estimated_value, status === "available" ? 125 : 104.5);
+    assert.equal(connection.query.getCall(1).args[1][5], "12345678");
+    assert.equal(
+      connection.query.getCall(1).args[1][6],
+      status === "available" ? 125 : 104.5,
+    );
+    assert.equal(connection.query.getCall(1).args[1][7], "/uploads/slabs/photo.jpg");
+    assert.equal(connection.query.getCall(1).args[1][8], status);
+    assert.match(connection.query.getCall(1).args[0], /INSERT INTO products/);
+    assert.match(connection.query.getCall(2).args[0], /status = 'published'/);
+    sinon.assert.calledOnce(connection.commit);
+    sinon.assert.notCalled(connection.rollback);
+    sinon.assert.calledOnce(connection.release);
+    if (status === "in_collection") {
+      sinon.assert.calledOnce(estimatePrice);
+    } else {
+      sinon.assert.notCalled(estimatePrice);
+    }
+  });
+}
+
+test("POST slab publish rifiuta intake non pronto senza creare un prodotto", async () => {
+  const connection = createPublishConnection(
+    createIntake({ status: "awaiting_confirmation" }),
+  );
+  const controller = createController(sinon.stub(), {
+    db: {
+      query: sinon.stub(),
+      getConnection: sinon.stub().resolves(connection),
+    },
+  });
+  const res = createResponse();
+  await controller.publish(
+    {
+      params: { id: "8" },
+      body: { owner_id: "3", status: "available", estimated_value: 100 },
+    },
+    res,
+  );
+
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.payload.status, "awaiting_confirmation");
+  assert.equal(connection.query.callCount, 1);
+  sinon.assert.calledOnce(connection.rollback);
+  sinon.assert.notCalled(connection.commit);
+  sinon.assert.calledOnce(connection.release);
 });

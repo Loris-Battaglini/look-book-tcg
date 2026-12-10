@@ -465,6 +465,12 @@
         color: #8fe0b3;
       }
 
+      .status-published {
+        border-color: #3d6787;
+        background: #1b3042;
+        color: #a4d5fb;
+      }
+
       .grade-chip {
         border-color: #8e6d325c;
         background: #d7a94b12;
@@ -489,7 +495,8 @@
         background: var(--surface-raised);
       }
 
-      .slab-intake-photo {
+      .slab-intake-photo,
+      .product-image {
         display: block;
         width: min(100%, 22rem);
         max-height: 18rem;
@@ -816,6 +823,7 @@
                     <option value="to_photograph">Da fotografare</option>
                     <option value="awaiting_confirmation">Da confermare</option>
                     <option value="ready">Pronta</option>
+                    <option value="published">Pubblicata</option>
                   </select>
                 </div>
               </div>
@@ -1117,6 +1125,7 @@
         to_photograph: "Da fotografare",
         awaiting_confirmation: "Da confermare",
         ready: "Pronta",
+        published: "Pubblicata",
       };
 
       function showResponse(status, payload, isSuccess) {
@@ -1294,6 +1303,12 @@
                 : "",
             ),
           );
+          if (product.image_url) {
+            const image = makeElement("img", "product-image");
+            image.src = product.image_url;
+            image.alt = `Foto ${product.title || "carta"}`;
+            card.append(image);
+          }
           card.append(top, details, bottom);
           return card;
         });
@@ -1352,16 +1367,24 @@
             );
           }
 
-          const photoField = makeElement("div", "field");
-          const photoLabel = makeElement("label", "", "Foto slab (JPEG, PNG o WebP; max 5 MB)");
-          const photoInput = makeElement("input");
-          photoInput.type = "file";
-          photoInput.accept = "image/jpeg,image/png,image/webp";
-          photoInput.dataset.slabPhoto = "true";
-          photoLabel.append(photoInput);
-          photoField.append(photoLabel);
           const actions = makeElement("div", "form-actions");
-          const actionItems = [["upload", "Carica foto"]];
+          const actionItems = [];
+          if (intake.status !== "published") {
+            const photoField = makeElement("div", "field");
+            const photoLabel = makeElement(
+              "label",
+              "",
+              "Foto slab (JPEG, PNG o WebP; max 5 MB)",
+            );
+            const photoInput = makeElement("input");
+            photoInput.type = "file";
+            photoInput.accept = "image/jpeg,image/png,image/webp";
+            photoInput.dataset.slabPhoto = "true";
+            photoLabel.append(photoInput);
+            photoField.append(photoLabel);
+            card.append(photoField);
+            actionItems.push(["upload", "Carica foto"]);
+          }
           if (intake.status === "awaiting_confirmation") {
             const certificateField = makeElement("div", "field");
             const certificateLabel = makeElement(
@@ -1382,7 +1405,43 @@
             actionItems.push(["confirm", "Conferma codice"]);
           }
           if (intake.status === "ready") {
-            actionItems.push(["estimate", "Stima prezzo"]);
+            const publishFields = makeElement("div", "field-grid");
+            const priceField = makeElement("div", "field");
+            const priceLabel = makeElement(
+              "label",
+              "",
+              "Prezzo scelto (vuoto = usa la stima)",
+            );
+            const priceInput = makeElement("input");
+            priceInput.type = "number";
+            priceInput.min = "0.01";
+            priceInput.max = "99999999.99";
+            priceInput.step = "0.01";
+            priceInput.placeholder = "Es. 125.00";
+            priceInput.dataset.slabPrice = "true";
+            priceLabel.append(priceInput);
+            priceField.append(priceLabel);
+
+            const statusField = makeElement("div", "field");
+            const statusLabel = makeElement("label", "", "Destinazione");
+            const statusSelect = makeElement("select");
+            statusSelect.dataset.slabDestination = "true";
+            for (const [value, label] of [
+              ["in_collection", "Collezione (non in scambio)"],
+              ["available", "Vetrina (disponibile allo scambio)"],
+            ]) {
+              const option = makeElement("option", "", label);
+              option.value = value;
+              statusSelect.append(option);
+            }
+            statusLabel.append(statusSelect);
+            statusField.append(statusLabel);
+            publishFields.append(priceField, statusField);
+            card.append(publishFields);
+            actionItems.push(
+              ["estimate", "Stima prezzo"],
+              ["publish", "Pubblica carta"],
+            );
           }
           for (const [action, label] of actionItems) {
             const button = makeElement("button", "secondary", label);
@@ -1390,7 +1449,7 @@
             button.dataset.slabAction = action;
             actions.append(button);
           }
-          card.append(photoField, actions);
+          card.append(actions);
           const estimate = makeElement("div", "slab-estimate");
           estimate.hidden = true;
           card.append(estimate);
@@ -1692,20 +1751,49 @@
               if (result?.ok) await refreshSlabs();
               return;
             }
-            const params = new URLSearchParams({ owner_id: String(ownerId) });
-            const result = await requestApi(
-              `/api/slabs/${slabId}/estimate?${params}`,
-            );
-            if (result?.ok) {
-              const estimate = card.querySelector(".slab-estimate");
-              const payload = result.payload;
-              estimate.textContent =
-                payload.averagePrice === null
-                  ? `Stima non disponibile · ${payload.message || payload.mode}`
-                  : `Media ${currencyFormatter.format(payload.averagePrice)} · ` +
-                    `range ${currencyFormatter.format(payload.minPrice)}–` +
-                    `${currencyFormatter.format(payload.maxPrice)} · ${payload.source}`;
-              estimate.hidden = false;
+            if (button.dataset.slabAction === "estimate") {
+              const params = new URLSearchParams({ owner_id: String(ownerId) });
+              const result = await requestApi(
+                `/api/slabs/${slabId}/estimate?${params}`,
+              );
+              if (result?.ok) {
+                const estimate = card.querySelector(".slab-estimate");
+                const payload = result.payload;
+                estimate.textContent =
+                  payload.averagePrice === null
+                    ? `Stima non disponibile · ${payload.message || payload.mode}`
+                    : `Media ${currencyFormatter.format(payload.averagePrice)} · ` +
+                      `range ${currencyFormatter.format(payload.minPrice)}–` +
+                      `${currencyFormatter.format(payload.maxPrice)} · ${payload.source}`;
+                estimate.hidden = false;
+                const priceInput = card.querySelector("input[data-slab-price]");
+                if (
+                  priceInput &&
+                  !priceInput.value &&
+                  payload.averagePrice !== null
+                ) {
+                  priceInput.value = String(payload.averagePrice);
+                }
+              }
+              return;
+            }
+            if (button.dataset.slabAction === "publish") {
+              const estimatedValue = card
+                .querySelector("input[data-slab-price]")
+                .value.trim();
+              const body = {
+                owner_id: ownerId,
+                status: card.querySelector("select[data-slab-destination]").value,
+              };
+              if (estimatedValue) body.estimated_value = Number(estimatedValue);
+              const result = await requestApi(`/api/slabs/${slabId}/publish`, {
+                method: "POST",
+                body,
+              });
+              if (result?.ok) {
+                await refreshSlabs();
+                await refreshCatalog();
+              }
             }
           } catch (error) {
             showLocalError(error);

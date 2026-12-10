@@ -75,5 +75,6 @@ router.post("/", controller.create);
 router.post("/:id/photo", uploadPhoto, controller.uploadPhoto);
 router.patch("/:id/confirm", controller.confirmCertificate);
 router.get("/:id/estimate", controller.estimate);
+router.post("/:id/publish", controller.publish);
 
 module.exports = router;
