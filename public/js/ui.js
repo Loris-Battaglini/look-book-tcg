@@ -13,6 +13,7 @@ export const statusLabels = {
   completed: "Completata",
   donated: "Donata",
   pending: "In attesa",
+  awaiting_payment: "In attesa di pagamento",
   accepted: "Accettato",
   rejected: "Rifiutato",
   expired: "Scaduto",

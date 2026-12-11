@@ -216,7 +216,7 @@ async function hasActivePendingSwap(connection, productId) {
      FROM swap_order_products sop
      JOIN swap_orders so ON so.id = sop.swap_order_id
      WHERE sop.product_id = ?
-       AND so.status = 'pending'
+       AND (so.status = 'pending' OR so.status = 'awaiting_payment')
        AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)
      ORDER BY so.id
      LIMIT 1`,

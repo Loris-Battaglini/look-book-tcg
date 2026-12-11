@@ -41,7 +41,7 @@ CREATE TABLE swap_orders (
   proposer_id INT NOT NULL,
   receiver_id INT NOT NULL,
   cash_adjustment DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  status ENUM('pending', 'accepted', 'rejected', 'cancelled', 'expired') DEFAULT 'pending',
+  status ENUM('pending', 'awaiting_payment', 'accepted', 'rejected', 'cancelled', 'expired') DEFAULT 'pending',
   message TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

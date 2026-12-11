@@ -27,6 +27,89 @@ function parseProductIds(value, field) {
   return { ids };
 }
 
+function getPayerId(order) {
+  return Number(order.cash_adjustment) > 0
+    ? Number(order.proposer_id)
+    : Number(order.receiver_id);
+}
+
+async function finalizeSwap(connection, order, offeredIds, requestedIds) {
+  await connection.query(
+    "UPDATE swap_orders SET status = 'accepted' WHERE id = ?",
+    [order.id],
+  );
+
+  const receiverId = Number(order.receiver_id);
+  const proposerId = Number(order.proposer_id);
+  if (offeredIds.length > 0) {
+    const placeholders = offeredIds.map(() => "?").join(", ");
+    await connection.query(
+      `UPDATE products
+       SET owner_id = ?, status = 'in_collection'
+       WHERE id IN (${placeholders})`,
+      [receiverId, ...offeredIds],
+    );
+  }
+  if (requestedIds.length > 0) {
+    const placeholders = requestedIds.map(() => "?").join(", ");
+    await connection.query(
+      `UPDATE products
+       SET owner_id = ?, status = 'in_collection'
+       WHERE id IN (${placeholders})`,
+      [proposerId, ...requestedIds],
+    );
+  }
+
+  const involvedIds = [...new Set([...offeredIds, ...requestedIds])];
+  if (involvedIds.length === 0) return;
+
+  const placeholders = involvedIds.map(() => "?").join(", ");
+  const [conflictingSwaps] = await connection.query(
+    `SELECT DISTINCT sop.swap_order_id
+     FROM swap_order_products sop
+     JOIN swap_orders so ON so.id = sop.swap_order_id
+     WHERE sop.product_id IN (${placeholders})
+       AND so.id <> ?
+       AND (so.status = 'pending' OR so.status = 'awaiting_payment')`,
+    [...involvedIds, order.id],
+  );
+  const conflictingIds = conflictingSwaps.map((swap) => swap.swap_order_id);
+  if (conflictingIds.length === 0) return;
+
+  const conflictPlaceholders = conflictingIds.map(() => "?").join(", ");
+  await connection.query(
+    `UPDATE swap_orders
+     SET status = 'rejected'
+     WHERE id IN (${conflictPlaceholders})`,
+    conflictingIds,
+  );
+
+  const [otherItems] = await connection.query(
+    `SELECT DISTINCT product_id
+     FROM swap_order_products
+     WHERE swap_order_id IN (${conflictPlaceholders})`,
+    conflictingIds,
+  );
+  for (const item of otherItems) {
+    if (involvedIds.includes(Number(item.product_id))) continue;
+    const [activeOrders] = await connection.query(
+      `SELECT COUNT(*) AS total
+       FROM swap_order_products sop
+       JOIN swap_orders so ON so.id = sop.swap_order_id
+       WHERE sop.product_id = ?
+         AND (so.status = 'pending' OR so.status = 'awaiting_payment')
+         AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)`,
+      [item.product_id],
+    );
+    if (Number(activeOrders[0]?.total || 0) === 0) {
+      await connection.query(
+        "UPDATE products SET status = 'available' WHERE id = ? AND status = 'in_negotiation'",
+        [item.product_id],
+      );
+    }
+  }
+}
+
 
 async function createSwap(req, res) {
   const body = req.body;
@@ -376,15 +459,52 @@ async function respondToSwap(req, res) {
     }
 
     if (action === "accept") {
+      const involvedIds = [...new Set([...offeredIds, ...requestedIds])];
+      if (involvedIds.length > 0) {
+        const placeholders = involvedIds.map(() => "?").join(", ");
+        const [awaitingOrders] = await connection.query(
+          `SELECT so.id
+           FROM swap_orders so
+           JOIN swap_order_products sop ON sop.swap_order_id = so.id
+           WHERE sop.product_id IN (${placeholders})
+             AND so.id <> ?
+             AND so.status = 'awaiting_payment'
+           ORDER BY so.id`,
+          [...involvedIds, swapId],
+        );
+        if (awaitingOrders.length > 0) {
+          await rollback();
+          return res.status(409).json({
+            error: "Una carta coinvolta è già in attesa del pagamento di un altro scambio",
+          });
+        }
+      }
+
       const walletSettled = await applySwapCashAdjustment(
         connection,
         order,
         lockedUsers,
       );
       if (!walletSettled) {
-        await rollback();
-        return res.status(409).json({
-          error: "Saldo wallet insufficiente per completare il conguaglio",
+        const [updatedOrder] = await connection.query(
+          `UPDATE swap_orders
+           SET status = 'awaiting_payment'
+           WHERE id = ? AND status = 'pending'`,
+          [swapId],
+        );
+        if (updatedOrder.affectedRows !== 1) {
+          await rollback();
+          return res.status(409).json({
+            error: "La proposta non è più in attesa di accettazione",
+          });
+        }
+        await connection.commit();
+        transactionStarted = false;
+        return res.status(202).json({
+          id: swapId,
+          status: "awaiting_payment",
+          payer_id: getPayerId(order),
+          message: "Accettazione in attesa del pagamento del conguaglio",
         });
       }
     }
@@ -398,13 +518,15 @@ async function respondToSwap(req, res) {
 
       const involvedIds = [...new Set([...offeredIds, ...requestedIds])];
 
-      // Ripristina ad 'available' solo le carte che non hanno altre proposte 'pending'
+      // Ripristina solo le carte senza altri scambi attivi.
       for (const productId of involvedIds) {
         const [pendingOthers] = await connection.query(
           `SELECT COUNT(*) AS total
            FROM swap_order_products sop
            JOIN swap_orders so ON so.id = sop.swap_order_id
-           WHERE sop.product_id = ? AND so.status = 'pending'`,
+           WHERE sop.product_id = ?
+             AND (so.status = 'pending' OR so.status = 'awaiting_payment')
+             AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)`,
           [productId],
         );
 
@@ -425,83 +547,7 @@ async function respondToSwap(req, res) {
       });
     }
 
-    // 4. Caso ACCETTAZIONE ('accept')
-    await connection.query(
-      "UPDATE swap_orders SET status = 'accepted' WHERE id = ?",
-      [swapId],
-    );
-
-    const placeholdersOffered = offeredIds.map(() => "?").join(", ");
-    if (offeredIds.length > 0) {
-      await connection.query(
-        `UPDATE products
-         SET owner_id = ?, status = 'in_collection'
-         WHERE id IN (${placeholdersOffered})`,
-        [responderId, ...offeredIds],
-      );
-    }
-
-    const placeholdersRequested = requestedIds.map(() => "?").join(", ");
-    if (requestedIds.length > 0) {
-      await connection.query(
-        `UPDATE products
-         SET owner_id = ?, status = 'in_collection'
-         WHERE id IN (${placeholdersRequested})`,
-        [order.proposer_id, ...requestedIds],
-      );
-    }
-
-    const involvedIds = [...new Set([...offeredIds, ...requestedIds])];
-    const placeholdersInvolved = involvedIds.map(() => "?").join(", ");
-
-    // Rifiuta in automatico altre proposte 'pending' che usavano le stesse carte
-    const [conflictingSwaps] = await connection.query(
-      `SELECT DISTINCT sop.swap_order_id
-       FROM swap_order_products sop
-       JOIN swap_orders so ON so.id = sop.swap_order_id
-       WHERE sop.product_id IN (${placeholdersInvolved})
-         AND so.status = 'pending'`,
-      involvedIds,
-    );
-
-    const conflictingIds = conflictingSwaps.map((s) => s.swap_order_id);
-
-    if (conflictingIds.length > 0) {
-      const placeholdersConflicts = conflictingIds.map(() => "?").join(", ");
-      await connection.query(
-        `UPDATE swap_orders
-         SET status = 'rejected'
-         WHERE id IN (${placeholdersConflicts})`,
-        conflictingIds,
-      );
-
-      // Trova tutte le carte toccate dalle proposte appena chiuse (escluse quelle già 'in_collection')
-      const [otherItems] = await connection.query(
-        `SELECT DISTINCT product_id
-         FROM swap_order_products
-         WHERE swap_order_id IN (${placeholdersConflicts})`,
-        conflictingIds,
-      );
-
-      for (const row of otherItems) {
-        if (involvedIds.includes(row.product_id)) continue;
-
-        const [stillPending] = await connection.query(
-          `SELECT COUNT(*) AS total
-           FROM swap_order_products sop
-           JOIN swap_orders so ON so.id = sop.swap_order_id
-           WHERE sop.product_id = ? AND so.status = 'pending'`,
-          [row.product_id],
-        );
-
-        if (stillPending[0].total === 0) {
-          await connection.query(
-            "UPDATE products SET status = 'available' WHERE id = ?",
-            [row.product_id],
-          );
-        }
-      }
-    }
+    await finalizeSwap(connection, order, offeredIds, requestedIds);
 
     await connection.commit();
     transactionStarted = false;
@@ -529,4 +575,141 @@ async function respondToSwap(req, res) {
 
 }
 
-module.exports = { createSwap, respondToSwap };
+async function paySwap(req, res) {
+  const swapId = Number(req.params.id);
+  const payerId = Number(req.body?.payer_id);
+  if (!isPositiveInteger(swapId) || !isPositiveInteger(req.body?.payer_id)) {
+    return res.status(400).json({
+      error: "ID scambio e payer_id validi sono obbligatori",
+    });
+  }
+
+  let connection;
+  let transactionStarted = false;
+  try {
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+    transactionStarted = true;
+
+    const rollback = async () => {
+      if (!transactionStarted) return;
+      await connection.rollback();
+      transactionStarted = false;
+    };
+
+    const [orders] = await connection.query(
+      `SELECT id, proposer_id, receiver_id, cash_adjustment, status
+       FROM swap_orders
+       WHERE id = ?
+       FOR UPDATE`,
+      [swapId],
+    );
+    if (orders.length === 0) {
+      await rollback();
+      return res.status(404).json({ error: "Proposta di scambio non trovata" });
+    }
+
+    const order = orders[0];
+    if (order.status !== "awaiting_payment") {
+      await rollback();
+      return res.status(409).json({
+        error: `Lo scambio non è in attesa di pagamento (stato attuale: ${order.status})`,
+      });
+    }
+
+    const adjustmentCents = Math.round(Number(order.cash_adjustment || 0) * 100);
+    if (!Number.isSafeInteger(adjustmentCents) || adjustmentCents === 0) {
+      await rollback();
+      return res.status(409).json({
+        error: "Lo scambio non prevede un conguaglio da pagare",
+      });
+    }
+    if (payerId !== getPayerId(order)) {
+      await rollback();
+      return res.status(403).json({
+        error: "Solo il pagante previsto può saldare il conguaglio",
+      });
+    }
+
+    const lockedUsers = await lockSwapParticipants(
+      connection,
+      order.proposer_id,
+      order.receiver_id,
+    );
+    const [items] = await connection.query(
+      `SELECT sop.product_id, sop.side, p.owner_id, p.status
+       FROM swap_order_products sop
+       JOIN products p ON p.id = sop.product_id
+       WHERE sop.swap_order_id = ?
+       ORDER BY p.id
+       FOR UPDATE`,
+      [swapId],
+    );
+    if (items.length === 0) {
+      await rollback();
+      return res.status(409).json({
+        error: "Lo scambio non contiene più carte da trasferire",
+      });
+    }
+
+    const productsAreProtected = items.every((item) => {
+      const expectedOwner =
+        item.side === "offered" ? Number(order.proposer_id) : Number(order.receiver_id);
+      return (
+        ["offered", "requested"].includes(item.side) &&
+        Number(item.owner_id) === expectedOwner &&
+        item.status === "in_negotiation"
+      );
+    });
+    if (!productsAreProtected) {
+      await rollback();
+      return res.status(409).json({
+        error: "Le carte dello scambio non sono più bloccate per questo ordine",
+      });
+    }
+
+    const walletSettled = await applySwapCashAdjustment(
+      connection,
+      order,
+      lockedUsers,
+    );
+    if (!walletSettled) {
+      await rollback();
+      return res.status(409).json({
+        error: "Saldo wallet insufficiente per completare il conguaglio",
+      });
+    }
+
+    const offeredIds = items
+      .filter((item) => item.side === "offered")
+      .map((item) => Number(item.product_id));
+    const requestedIds = items
+      .filter((item) => item.side === "requested")
+      .map((item) => Number(item.product_id));
+    await finalizeSwap(connection, order, offeredIds, requestedIds);
+    await connection.commit();
+    transactionStarted = false;
+    return res.json({
+      id: swapId,
+      status: "accepted",
+      message: "Conguaglio pagato e scambio completato",
+    });
+  } catch (error) {
+    if (connection && transactionStarted) {
+      try {
+        await connection.rollback();
+        transactionStarted = false;
+      } catch (rollbackError) {
+        console.error("Errore rollback POST /api/swaps/:id/pay:", rollbackError);
+      }
+    }
+    console.error("Errore POST /api/swaps/:id/pay:", error);
+    return res
+      .status(500)
+      .json({ error: "Errore durante il pagamento del conguaglio" });
+  } finally {
+    if (connection) connection.release();
+  }
+}
+
+module.exports = { createSwap, paySwap, respondToSwap };

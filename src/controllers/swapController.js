@@ -121,7 +121,7 @@ async function restoreProductsIfUnused(conn, productIds) {
       FROM swap_order_products sop
       JOIN swap_orders so ON so.id = sop.swap_order_id
       WHERE sop.product_id = ?
-        AND so.status = 'pending'
+        AND (so.status = 'pending' OR so.status = 'awaiting_payment')
         AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)
       `,
       [productId],
@@ -149,7 +149,7 @@ async function expirePendingSwaps() {
     const [expiredOrders] = await connection.query(
       `SELECT id
        FROM swap_orders
-       WHERE status = 'pending'
+      WHERE (status = 'pending' OR status = 'awaiting_payment')
          AND created_at <= DATE_SUB(NOW(), INTERVAL 3 DAY)
        ORDER BY created_at, id
        FOR UPDATE`,
@@ -166,7 +166,7 @@ async function expirePendingSwaps() {
     await connection.query(
       `UPDATE swap_orders
        SET status = 'expired'
-       WHERE status = 'pending'
+      WHERE (status = 'pending' OR status = 'awaiting_payment')
          AND id IN (${orderPlaceholders})`,
       expiredIds,
     );
@@ -199,7 +199,7 @@ async function expirePendingSwaps() {
            FROM swap_order_products sop
            JOIN swap_orders so ON so.id = sop.swap_order_id
            WHERE sop.product_id = ?
-             AND so.status = 'pending'
+             AND (so.status = 'pending' OR so.status = 'awaiting_payment')
              AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)`,
           [product.id],
         );
@@ -401,7 +401,7 @@ async function deleteSwap(req, res) {
       });
     }
 
-    if (orders[0].status !== "pending") {
+    if (!["pending", "awaiting_payment"].includes(orders[0].status)) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(409).json({

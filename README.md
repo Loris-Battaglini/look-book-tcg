@@ -7,7 +7,7 @@ Applicazione web e API REST per il collezionismo di carte TCG gradate (slab). Lo
 - **Utenti e catalogo:** profili con username, email e saldo wallet; prodotti con titolo, set, ente e voto di gradazione, certificato, foto, valore stimato e stato.
 - **Ciclo slab (`slab_intakes`):** creazione bozza, upload foto locale, riconoscimento OCR opzionale, conferma/correzione manuale del codice e pubblicazione transazionale in Collezione (`in_collection`) o Vetrina (`available`). Le bozze non sono prodotti scambiabili.
 - **Stima trasparente:** usa lo storico interno dei prodotti completati (`final_value`) e le caratteristiche `title`, `set_name`, `grading_company` e `grade`; può adattare campioni affini, consultare un provider iniettato e ricorrere a un fallback euristico marcato esplicitamente. Non viene effettuato scraping né sono necessarie chiamate esterne.
-- **Scambi:** proposte multi-carta, messaggio e conguaglio, transazioni atomiche, controlli di proprietà e anti-doppio-impegno. Le proposte `pending` scadono dopo 72 ore e le carte passano tra `available`, `in_negotiation` e `in_collection` secondo il flusso.
+- **Scambi:** proposte multi-carta, messaggio e conguaglio, transazioni atomiche, controlli di proprietà e anti-doppio-impegno. Se il pagante non ha saldo sufficiente all'accettazione, l'ordine passa a `awaiting_payment` e le carte restano protette in `in_negotiation`; il pagamento successivo completa trasferimenti e wallet in un'unica transazione. Gli ordini `pending` e `awaiting_payment` scadono dopo 72 ore e le carte tornano disponibili solo se non esistono altri scambi attivi.
 - **Donazioni e impatto sociale:** donazione di una slab a un progetto partner attivo, con dedica facoltativa; la transazione imposta il prodotto a `donated` e impedisce una seconda donazione dello stesso prodotto.
 
 ## Stack e requisiti
@@ -124,11 +124,12 @@ Le stesse route scambi sono disponibili sotto `/api/swaps` e l'alias `/api/swap`
 | `GET /api/swaps` | Query facoltative: `product_id`, `date` (`YYYY-MM-DD`), `from`, `to` | `200`, `400` filtri non validi, `500` |
 | `GET /api/swaps/:id` | ID nell'URL | `200`, `400`, `404`, `500` |
 | `POST /api/swaps` | JSON: `proposer_id`, `offered_product_ids`, `requested_product_ids`; facoltativi `receiver_id`, `cash_adjustment`, `message` | `201`; `400`, `403`, `404`, `409`, `500` |
-| `PATCH /api/swaps/:id` | JSON: `responder_id`, `action` (`accept` o `reject`) | `200`; `400`, `403`, `404`, `409`, `500` |
-| `DELETE /api/swaps/:id` | Query: `user_id` o `proposer_id`; in alternativa body: `proposer_id` | `200`; `400`, `403`, `404`, `409`, `500` |
+| `PATCH /api/swaps/:id` | JSON: `responder_id`, `action` (`accept` o `reject`) | `200` accettato/rifiutato; `202` in attesa del conguaglio; `400`, `403`, `404`, `409`, `500` |
+| `POST /api/swaps/:id/pay` | JSON: `payer_id` dell'utente tenuto a pagare | `200` pagamento completato; `400`, `403` pagante diverso, `404`, `409` saldo insufficiente o ordine non pagabile, `500` |
+| `DELETE /api/swaps/:id` | Query: `user_id` o `proposer_id`; in alternativa body: `proposer_id` | `200` annullato; `400`, `403`, `404`, `409`, `500` |
 | `GET /api/overview` | — | `200` riepilogo; `500` errore DB |
 
-Le proposte possono includere un messaggio e un conguaglio (`cash_adjustment`). La creazione e la risposta aggiornano ordini, carte e wallet con transazioni DB; i controlli impediscono di impegnare carte non proprie o di selezionare ID malformati, duplicati o sovrapposti. Le proposte `pending` vengono marcate `expired` dopo 72 ore quando sono eseguite le operazioni che applicano la scadenza automatica (catalogo prodotti e route GET/PATCH/DELETE degli scambi). Per `GET /api/swaps` si usa `date` oppure `from`/`to`, non entrambi; le date devono esistere realmente e l'intervallo non può essere invertito.
+Le proposte possono includere un messaggio e un conguaglio (`cash_adjustment`). La creazione, l'accettazione e il pagamento aggiornano ordini, carte e wallet con transazioni DB; l'addebito verifica atomicamente il saldo e registra le righe di `wallet_transactions`. Un conguaglio positivo è pagato dal proponente, uno negativo dal ricevente. Se il saldo non basta all'accettazione, l'ordine passa a `awaiting_payment` senza trasferire o liberare le carte; `POST /api/swaps/:id/pay` richiede il `payer_id` previsto e completa lo scambio solo quando il pagamento riesce. Il proponente può annullare un ordine in attesa con `DELETE /api/swaps/:id`; gli ordini `pending` e `awaiting_payment` vengono marcati `expired` dopo 72 ore. La scadenza automatica viene applicata dal catalogo prodotti e dalle route GET/PATCH/DELETE degli scambi, oltre che prima del pagamento. Le carte vengono liberate solo quando non restano altri ordini attivi. Per `GET /api/swaps` si usa `date` oppure `from`/`to`, non entrambi; le date devono esistere realmente e l'intervallo non può essere invertito.
 
 ## Database e struttura
 
@@ -164,4 +165,4 @@ Esegui tutti i test unitari senza richiedere un database MySQL attivo:
 npm test
 ```
 
-La suite usa `node:test` e stub/mock Sinon per coprire rotte e query prodotti, flusso slab e servizi di stima/riconoscimento, permessi e transazioni degli scambi (inclusi filtri, concorrenza e scadenza) e donazioni. La suite non sostituisce test d'integrazione con un'istanza MySQL reale.
+La suite usa `node:test` e stub/mock Sinon per coprire rotte e query prodotti, flusso slab e servizi di stima/riconoscimento, permessi e transazioni degli scambi (inclusi filtri, concorrenza, conguaglio, attesa pagamento, saldo insufficiente e scadenza) e donazioni. La suite non sostituisce test d'integrazione con un'istanza MySQL reale.

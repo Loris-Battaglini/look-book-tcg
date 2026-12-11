@@ -5,12 +5,19 @@ const {
   deleteSwap,
   expirePendingSwaps,
 } = require("../controllers/swapController");
-const { createSwap, respondToSwap } = require("../controllers/swapMutationController");
+const {
+  createSwap,
+  paySwap,
+  respondToSwap,
+} = require("../controllers/swapMutationController");
 
 const router = express.Router();
 
 router.use(async (req, res, next) => {
-  if (!["GET", "PATCH", "DELETE"].includes(req.method)) return next();
+  const isPaymentRequest = req.method === "POST" && req.path.endsWith("/pay");
+  if (!["GET", "PATCH", "DELETE"].includes(req.method) && !isPaymentRequest) {
+    return next();
+  }
 
   try {
     await expirePendingSwaps();
@@ -27,6 +34,7 @@ router.get("/", getSwaps);
 router.get("/:id", getSwapById);
 router.delete("/:id", deleteSwap);
 router.post("/", createSwap);
+router.post("/:id/pay", paySwap);
 router.patch("/:id", respondToSwap);
 
 module.exports = router;

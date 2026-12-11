@@ -19,6 +19,13 @@ function getPostHandler(router) {
   return layer.route.stack[0].handle;
 }
 
+function getPayHandler(router) {
+  const layer = router.stack.find(
+    (l) => l.route && l.route.path === "/:id/pay" && l.route.methods.post,
+  );
+  return layer.route.stack[0].handle;
+}
+
 function createMockRes() {
   return {
     statusCode: 200,
@@ -167,14 +174,16 @@ function createAcceptanceConn(
   cashAdjustment,
   balances,
   items = [
-    { product_id: 11, side: "offered", owner_id: 1 },
-    { product_id: 21, side: "requested", owner_id: 2 },
+    { product_id: 11, side: "offered", owner_id: 1, status: "in_negotiation" },
+    { product_id: 21, side: "requested", owner_id: 2, status: "in_negotiation" },
   ],
   swapOrderId = 10,
   {
     conflictingOrders = [],
     conflictingProducts = [],
     activePendingCount = 0,
+    awaitingOrders = [],
+    orderStatus = "pending",
   } = {},
 ) {
   const wallets = new Map(
@@ -191,8 +200,15 @@ function createAcceptanceConn(
         proposer_id: 1,
         receiver_id: 2,
         cash_adjustment: cashAdjustment,
-        status: "pending",
+        status: orderStatus,
       }]];
+    }
+
+    if (
+      queryText.includes("SELECT so.id") &&
+      queryText.includes("so.status = 'awaiting_payment'")
+    ) {
+      return [awaitingOrders];
     }
 
     if (queryText.includes("FROM users") && queryText.includes("FOR UPDATE")) {
@@ -231,6 +247,10 @@ function createAcceptanceConn(
     }
 
     if (queryText.includes("UPDATE swap_orders SET status = 'accepted'")) {
+      return [{ affectedRows: 1 }];
+    }
+
+    if (queryText.includes("UPDATE swap_orders") && queryText.includes("SET status = 'awaiting_payment'")) {
       return [{ affectedRows: 1 }];
     }
 
@@ -364,6 +384,7 @@ test("expirePendingSwaps scade le proposte vecchie e libera solo carte senza off
 
     assert.deepEqual(expiredIds, [70, 71]);
     assert.match(staleOrdersQuery, /status = 'pending'/);
+    assert.match(staleOrdersQuery, /status = 'awaiting_payment'/);
     assert.match(staleOrdersQuery, /created_at <= DATE_SUB\(NOW\(\), INTERVAL 3 DAY\)/);
     assert.match(staleOrdersQuery, /FOR UPDATE/);
     assert.match(activeOrdersQuery.args[0], /created_at > DATE_SUB\(NOW\(\), INTERVAL 3 DAY\)/);
@@ -371,6 +392,45 @@ test("expirePendingSwaps scade le proposte vecchie e libera solo carte senza off
     assert.equal(connection.commit.calledOnce, true);
     assert.equal(connection.rollback.called, false);
     assert.equal(connection.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
+test("expirePendingSwaps scade anche gli ordini awaiting_payment e libera le carte", async () => {
+  const connection = createMockConn();
+  const releasedProductIds = [];
+  connection.query.callsFake(async (sql) => {
+    const queryText = String(sql);
+    if (queryText.includes("SELECT id") && queryText.includes("FROM swap_orders")) {
+      return [[{ id: 80 }]];
+    }
+    if (queryText.includes("SELECT DISTINCT product_id")) {
+      return [[{ product_id: 44 }]];
+    }
+    if (queryText.includes("FROM products") && queryText.includes("FOR UPDATE")) {
+      return [[{ id: 44, status: "in_negotiation" }]];
+    }
+    if (queryText.includes("SELECT COUNT(*) AS total")) {
+      return [[{ total: 0 }]];
+    }
+    if (queryText.includes("UPDATE products") && queryText.includes("SET status = 'available'")) {
+      releasedProductIds.push(44);
+      return [{ affectedRows: 1 }];
+    }
+    return [{ affectedRows: 1 }];
+  });
+  const getConnStub = sinon.stub(db, "getConnection").resolves(connection);
+
+  try {
+    const expiredIds = await swapController.expirePendingSwaps();
+    const expiryQuery = connection.query.firstCall.args[0];
+
+    assert.deepEqual(expiredIds, [80]);
+    assert.match(expiryQuery, /status = 'awaiting_payment'/);
+    assert.match(expiryQuery, /created_at <= DATE_SUB\(NOW\(\), INTERVAL 3 DAY\)/);
+    assert.deepEqual(releasedProductIds, [44]);
+    assertCommitted(connection);
   } finally {
     getConnStub.restore();
   }
@@ -468,6 +528,31 @@ test("middleware GET /api/swaps esegue la scadenza automatica", async () => {
   }
 });
 
+test("middleware POST /api/swaps/:id/pay scade gli ordini prima del pagamento", async () => {
+  const connection = createMockConn();
+  connection.query.resolves([[]]);
+  const getConnStub = sinon.stub(db, "getConnection").resolves(connection);
+  const middleware = getExpiryMiddleware(swapsRouter);
+  let nextCalled = false;
+
+  try {
+    await middleware(
+      { method: "POST", path: "/72/pay" },
+      createMockRes(),
+      () => {
+        nextCalled = true;
+      },
+    );
+
+    assert.equal(nextCalled, true);
+    assert.equal(connection.beginTransaction.calledOnce, true);
+    assert.equal(connection.commit.calledOnce, true);
+    assert.equal(connection.release.calledOnce, true);
+  } finally {
+    getConnStub.restore();
+  }
+});
+
 test("PATCH /api/swaps/:id restituisce 403 se responder_id e il proponente", async () => {
   const handler = getPatchHandler(swapsRouter);
   const req = {
@@ -546,7 +631,7 @@ test("PATCH /api/swaps/:id con conguaglio negativo trasferisce wallet dal riceve
   assertCommitted(conn);
 });
 
-test("PATCH /api/swaps/:id rifiuta l'accettazione con saldo insufficiente e annulla la transazione", async () => {
+test("PATCH /api/swaps/:id mette in attesa di pagamento se il saldo è insufficiente e mantiene bloccate le carte", async () => {
   const handler = getPatchHandler(swapsRouter);
   const { conn, wallets, transactions } = createAcceptanceConn(15, {
     1: 10,
@@ -555,6 +640,175 @@ test("PATCH /api/swaps/:id rifiuta l'accettazione con saldo insufficiente e annu
   const res = await invokeWithDbConnections(
     handler,
     { params: { id: "10" }, body: { responder_id: 2, action: "accept" } },
+    conn,
+  );
+
+  assert.equal(res.statusCode, 202);
+  assert.deepEqual(res.payload, {
+    id: 10,
+    status: "awaiting_payment",
+    payer_id: 1,
+    message: "Accettazione in attesa del pagamento del conguaglio",
+  });
+  assert.equal(wallets.get(1), 10);
+  assert.equal(wallets.get(2), 20);
+  assert.deepEqual(transactions, []);
+  assert.equal(
+    conn.query
+      .getCalls()
+      .some((call) =>
+        /UPDATE products|UPDATE swap_orders SET status = 'accepted'/i.test(
+          String(call.args[0]),
+        ),
+      ),
+    false,
+  );
+  assert.ok(
+    conn.query
+      .getCalls()
+      .some((call) =>
+        String(call.args[0]).includes("SET status = 'awaiting_payment'"),
+      ),
+  );
+  assertCommitted(conn);
+});
+
+test("PATCH /api/swaps/:id non accetta carte già impegnate in awaiting_payment", async () => {
+  const handler = getPatchHandler(swapsRouter);
+  const { conn } = createAcceptanceConn(
+    0,
+    { 1: 10, 2: 20 },
+    undefined,
+    10,
+    { awaitingOrders: [{ id: 20 }] },
+  );
+  const res = await invokeWithDbConnections(
+    handler,
+    { params: { id: "10" }, body: { responder_id: 2, action: "accept" } },
+    conn,
+  );
+
+  assert.equal(res.statusCode, 409);
+  assert.match(res.payload.error, /già in attesa del pagamento/);
+  assert.equal(
+    conn.query
+      .getCalls()
+      .some((call) => /UPDATE products|SET status = 'accepted'/.test(String(call.args[0]))),
+    false,
+  );
+  assertRolledBack(conn);
+});
+
+test("POST /api/swaps/:id/pay regola il wallet e completa lo scambio in attesa", async () => {
+  const handler = getPayHandler(swapsRouter);
+  const { conn, wallets, transactions } = createAcceptanceConn(
+    15.5,
+    { 1: 100, 2: 20 },
+    undefined,
+    10,
+    {
+      orderStatus: "awaiting_payment",
+      conflictingOrders: [{ swap_order_id: 20 }],
+      conflictingProducts: [{ product_id: 11 }, { product_id: 31 }],
+    },
+  );
+  const res = await invokeWithDbConnections(
+    handler,
+    { params: { id: "10" }, body: { payer_id: 1 } },
+    conn,
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.payload, {
+    id: 10,
+    status: "accepted",
+    message: "Conguaglio pagato e scambio completato",
+  });
+  assert.equal(wallets.get(1), 84.5);
+  assert.equal(wallets.get(2), 35.5);
+  assert.deepEqual(transactions, [[1, 10, 15.5, 2, 10, 15.5]]);
+  assert.ok(
+    conn.query
+      .getCalls()
+      .some((call) =>
+        String(call.args[0]).includes("SET owner_id = ?, status = 'in_collection'"),
+      ),
+  );
+  assert.ok(
+    conn.query
+      .getCalls()
+      .some(
+        (call) =>
+          String(call.args[0]).includes("SET status = 'rejected'") &&
+          call.args[1].includes(20),
+      ),
+  );
+  assertCommitted(conn);
+
+  const lockQueries = conn.query
+    .getCalls()
+    .map((call) => String(call.args[0]))
+    .filter((sql) => /FOR UPDATE/i.test(sql));
+  assert.equal(lockQueries.length, 3);
+  assert.match(lockQueries[0], /FROM swap_orders/i);
+  assert.match(lockQueries[1], /FROM users/i);
+  assert.match(lockQueries[2], /JOIN products p/i);
+});
+
+test("POST /api/swaps/:id/pay addebita il ricevente per un conguaglio negativo", async () => {
+  const handler = getPayHandler(swapsRouter);
+  const { conn, wallets, transactions } = createAcceptanceConn(
+    -12,
+    { 1: 5, 2: 40 },
+    undefined,
+    10,
+    { orderStatus: "awaiting_payment" },
+  );
+  const res = await invokeWithDbConnections(
+    handler,
+    { params: { id: "10" }, body: { payer_id: 2 } },
+    conn,
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(wallets.get(1), 17);
+  assert.equal(wallets.get(2), 28);
+  assert.deepEqual(transactions, [[2, 10, 12, 1, 10, 12]]);
+  assertCommitted(conn);
+});
+
+test("POST /api/swaps/:id/pay rifiuta un pagante diverso da quello previsto", async () => {
+  const handler = getPayHandler(swapsRouter);
+  const { conn } = createAcceptanceConn(
+    15,
+    { 1: 100, 2: 20 },
+    undefined,
+    10,
+    { orderStatus: "awaiting_payment" },
+  );
+  const res = await invokeWithDbConnections(
+    handler,
+    { params: { id: "10" }, body: { payer_id: 2 } },
+    conn,
+  );
+
+  assert.equal(res.statusCode, 403);
+  assert.match(res.payload.error, /Solo il pagante previsto/);
+  assertRolledBack(conn);
+});
+
+test("POST /api/swaps/:id/pay fa rollback se il saldo è ancora insufficiente", async () => {
+  const handler = getPayHandler(swapsRouter);
+  const { conn, wallets, transactions } = createAcceptanceConn(
+    15,
+    { 1: 10, 2: 20 },
+    undefined,
+    10,
+    { orderStatus: "awaiting_payment" },
+  );
+  const res = await invokeWithDbConnections(
+    handler,
+    { params: { id: "10" }, body: { payer_id: 1 } },
     conn,
   );
 
@@ -1717,6 +1971,53 @@ test("DELETE /api/swaps/:id elimina l'offerta del proposer e libera solo carte s
   } finally {
     getConnStub.restore();
   }
+});
+
+test("DELETE /api/swaps/:id annulla awaiting_payment e libera le carte senza altri vincoli", async () => {
+  const handler = getDeleteHandler(swapsRouter);
+  const conn = createMockConn();
+  const releasedProductIds = [];
+  conn.query.callsFake(async (sql, params = []) => {
+    const queryText = String(sql);
+    if (queryText.includes("SELECT id, proposer_id, status")) {
+      return [[{ id: 5, proposer_id: 1, status: "awaiting_payment" }]];
+    }
+    if (queryText.includes("SELECT DISTINCT product_id")) {
+      return [[{ product_id: 11 }, { product_id: 22 }]];
+    }
+    if (queryText.includes("FROM products") && queryText.includes("FOR UPDATE")) {
+      return [
+        [
+          { id: 11, status: "in_negotiation" },
+          { id: 22, status: "in_negotiation" },
+        ],
+      ];
+    }
+    if (queryText.includes("SELECT COUNT(*) AS total")) {
+      return [[{ total: params[0] === 11 ? 0 : 1 }]];
+    }
+    if (
+      queryText.includes("UPDATE products") &&
+      queryText.includes("SET status = 'available'")
+    ) {
+      releasedProductIds.push(params[0]);
+      return [{ affectedRows: 1 }];
+    }
+    return [{ affectedRows: 1 }];
+  });
+  const res = await invokeWithDbConnections(
+    handler,
+    { params: { id: "5" }, body: { proposer_id: 1 } },
+    conn,
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(releasedProductIds, [11]);
+  const activeOrdersQuery = conn.query
+    .getCalls()
+    .find((call) => String(call.args[0]).includes("SELECT COUNT(*) AS total"));
+  assert.match(activeOrdersQuery.args[0], /status = 'awaiting_payment'/);
+  assertCommitted(conn);
 });
 
 test("DELETE automatico scade prima una proposta oltre 72 ore e poi restituisce 409", async () => {
