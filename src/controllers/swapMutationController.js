@@ -1,5 +1,6 @@
 const db = require("../db");
 const { clean } = require("../utils/clean");
+const { releaseConnection } = require("../utils/connection");
 const {
   lockSwapParticipants,
   applySwapCashAdjustment,
@@ -140,6 +141,17 @@ function getPayerId(order) {
   return Number(order.cash_adjustment) > 0
     ? Number(order.proposer_id)
     : Number(order.receiver_id);
+}
+
+async function lockSwapOrderForUpdate(connection, swapId) {
+  const [orders] = await connection.query(
+    `SELECT id, proposer_id, receiver_id, cash_adjustment, status
+     FROM swap_orders
+     WHERE id = ?
+     FOR UPDATE`,
+    [swapId],
+  );
+  return orders[0] || null;
 }
 
 async function insertSwapProducts(connection, swapOrderId, productIds, side) {
@@ -393,7 +405,7 @@ async function createSwap(req, res) {
       .status(500)
       .json({ error: "Errore nella creazione della proposta di scambio" });
   } finally {
-    if (connection) connection.release();
+    releaseConnection(connection);
   }
 
 }
@@ -439,20 +451,11 @@ async function respondToSwap(req, res) {
     };
 
     // 1. Recupera la proposta di scambio
-    const [orders] = await connection.query(
-      `SELECT id, proposer_id, receiver_id, cash_adjustment, status
-       FROM swap_orders
-       WHERE id = ?
-       FOR UPDATE`,
-      [swapId],
-    );
-
-    if (orders.length === 0) {
+    const order = await lockSwapOrderForUpdate(connection, swapId);
+    if (!order) {
       await rollback();
       return res.status(404).json({ error: "Proposta di scambio non trovata" });
     }
-
-    const order = orders[0];
 
     if (order.status !== "pending") {
       await rollback();
@@ -598,7 +601,7 @@ async function respondToSwap(req, res) {
       .status(500)
       .json({ error: "Errore durante la gestione della proposta" });
   } finally {
-    if (connection) connection.release();
+    releaseConnection(connection);
   }
 
 }
@@ -625,19 +628,11 @@ async function paySwap(req, res) {
       transactionStarted = false;
     };
 
-    const [orders] = await connection.query(
-      `SELECT id, proposer_id, receiver_id, cash_adjustment, status
-       FROM swap_orders
-       WHERE id = ?
-       FOR UPDATE`,
-      [swapId],
-    );
-    if (orders.length === 0) {
+    const order = await lockSwapOrderForUpdate(connection, swapId);
+    if (!order) {
       await rollback();
       return res.status(404).json({ error: "Proposta di scambio non trovata" });
     }
-
-    const order = orders[0];
     if (order.status !== "awaiting_payment") {
       await rollback();
       return res.status(409).json({
@@ -736,7 +731,7 @@ async function paySwap(req, res) {
       .status(500)
       .json({ error: "Errore durante il pagamento del conguaglio" });
   } finally {
-    if (connection) connection.release();
+    releaseConnection(connection);
   }
 }
 

@@ -1,5 +1,6 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { releaseConnection } = require("../utils/connection");
 
 const intakeStatuses = new Set([
   "to_photograph",
@@ -519,7 +520,7 @@ function createSlabController({
       console.error("Errore POST /api/slabs/:id/publish:", error);
       return res.status(500).json({ error: "Errore nella pubblicazione della slab" });
     } finally {
-      if (connection) connection.release();
+      releaseConnection(connection);
     }
   }
 

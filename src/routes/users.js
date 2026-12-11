@@ -1,6 +1,7 @@
 const express = require("express");
 const db = require("../db");
 const { clean } = require("../utils/clean");
+const { releaseConnection } = require("../utils/connection");
 
 const router = express.Router();
 const userColumns = "id, first_name, last_name, username, email, wallet_balance, created_at";
@@ -131,7 +132,7 @@ async function updateUser(req, res, replace) {
     console.error("Errore aggiornamento utente:", error);
     return res.status(500).json({ error: "Errore durante l'aggiornamento dell'utente" });
   } finally {
-    if (connection) connection.release();
+    releaseConnection(connection);
   }
 }
 
@@ -273,7 +274,7 @@ router.delete("/:id", async (req, res) => {
     console.error("Errore DELETE /api/users/:id:", error);
     return res.status(500).json({ error: "Errore durante l'eliminazione dell'utente" });
   } finally {
-    if (connection) connection.release();
+    releaseConnection(connection);
   }
 });
 

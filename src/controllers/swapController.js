@@ -1,6 +1,7 @@
 // src/controllers/swapController.js
 const db = require("../db");
 const { clean } = require("../utils/clean");
+const { releaseConnection } = require("../utils/connection");
 
 function isValidPositiveInt(value) {
   if (typeof value !== "number" && typeof value !== "string") return false;
@@ -214,7 +215,7 @@ async function expirePendingSwaps() {
     }
     throw err;
   } finally {
-    connection.release();
+    releaseConnection(connection);
   }
 }
 
@@ -444,7 +445,7 @@ async function deleteSwap(req, res) {
       .status(500)
       .json({ error: "Errore durante l'eliminazione dello scambio" });
   } finally {
-    if (connection) connection.release();
+    releaseConnection(connection);
   }
 }
 

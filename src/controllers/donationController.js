@@ -1,3 +1,5 @@
+const { releaseConnection } = require("../utils/connection");
+
 function isPositiveInteger(value) {
   const number = Number(value);
   return Number.isInteger(number) && number > 0;
@@ -240,7 +242,7 @@ function createDonationController({ db, expirePendingSwaps } = {}) {
       console.error("Errore POST /api/donations:", error);
       return res.status(500).json({ error: "Errore nella registrazione della donazione" });
     } finally {
-      if (connection) connection.release();
+      releaseConnection(connection);
     }
   }
 

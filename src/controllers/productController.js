@@ -1,14 +1,13 @@
 const db = require("../db");
 const { clean } = require("../utils/clean");
+const { releaseConnection } = require("../utils/connection");
 const {
   productStatuses,
   productColumnNames,
   isPositiveInteger,
   normalizeProduct,
   formatProduct,
-  lockProductForUpdate,
-  isProductOwner,
-  hasActivePendingSwap,
+  lockProductForMutation,
 } = require("../services/productService");
 
 async function updateProduct(req, res, replace) {
@@ -24,39 +23,33 @@ async function updateProduct(req, res, replace) {
     await connection.beginTransaction();
     transactionStarted = true;
 
-    const product = await lockProductForUpdate(connection, productId, {
-      full: true,
-    });
-    if (!product) {
+    const access = await lockProductForMutation(
+      connection,
+      productId,
+      req.body && req.body.owner_id,
+      {
+        full: true,
+        validateOwner: () =>
+          isPositiveInteger(req.body && req.body.owner_id)
+            ? null
+            : { status: 400, message: "owner_id è obbligatorio" },
+        validateBeforeActiveSwap: (product) =>
+          ["donated", "completed", "in_negotiation"].includes(product.status)
+            ? {
+                status: 409,
+                message: `Una carta con stato '${product.status}' non può essere modificata`,
+              }
+            : null,
+      },
+    );
+    if (access.error) {
       await connection.rollback();
       transactionStarted = false;
-      return res.status(404).json({ error: "Carta non trovata" });
+      return res
+        .status(access.error.status)
+        .json({ error: access.error.message });
     }
-
-    if (!isPositiveInteger(req.body && req.body.owner_id)) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(400).json({ error: "owner_id è obbligatorio" });
-    }
-    if (!isProductOwner(product, req.body.owner_id)) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(403).json({ error: "Non sei il proprietario di questa carta" });
-    }
-    if (["donated", "completed", "in_negotiation"].includes(product.status)) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(409).json({
-        error: `Una carta con stato '${product.status}' non può essere modificata`,
-      });
-    }
-    if (await hasActivePendingSwap(connection, productId)) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(409).json({
-        error: "La carta è inclusa in una proposta di scambio attiva",
-      });
-    }
+    const { product } = access;
 
     const normalized = normalizeProduct(req.body, { existing: product, replace });
     if (normalized.error) {
@@ -103,7 +96,7 @@ async function updateProduct(req, res, replace) {
     console.error("Errore aggiornamento prodotto:", error);
     return res.status(500).json({ error: "Errore durante l'aggiornamento della carta" });
   } finally {
-    if (connection) connection.release();
+    releaseConnection(connection);
   }
 }
 
@@ -317,31 +310,28 @@ async function deleteProduct(req, res) {
     connection = await db.getConnection();
     await connection.beginTransaction();
     transactionStarted = true;
-    const product = await lockProductForUpdate(connection, productId);
-    if (!product) {
+    const access = await lockProductForMutation(
+      connection,
+      productId,
+      ownerId,
+      {
+        validateBeforeActiveSwap: (product) =>
+          ["donated", "completed", "in_negotiation"].includes(product.status)
+            ? {
+                status: 409,
+                message: `Una carta con stato '${product.status}' non può essere eliminata`,
+              }
+            : null,
+      },
+    );
+    if (access.error) {
       await connection.rollback();
       transactionStarted = false;
-      return res.status(404).json({ error: "Carta non trovata" });
+      return res
+        .status(access.error.status)
+        .json({ error: access.error.message });
     }
-    if (!isProductOwner(product, ownerId)) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(403).json({ error: "Non sei il proprietario di questa carta" });
-    }
-    if (["donated", "completed", "in_negotiation"].includes(product.status)) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(409).json({
-        error: `Una carta con stato '${product.status}' non può essere eliminata`,
-      });
-    }
-    if (await hasActivePendingSwap(connection, productId)) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(409).json({
-        error: "La carta è inclusa in una proposta di scambio attiva",
-      });
-    }
+    const { product } = access;
     const [donations] = await connection.query(
       "SELECT id FROM slab_donations WHERE product_id = ? LIMIT 1",
       [productId],
@@ -394,7 +384,7 @@ async function deleteProduct(req, res) {
     console.error("Errore DELETE /api/products/:id:", error);
     return res.status(500).json({ error: "Errore durante l'eliminazione della carta" });
   } finally {
-    if (connection) connection.release();
+    releaseConnection(connection);
   }
 
 }

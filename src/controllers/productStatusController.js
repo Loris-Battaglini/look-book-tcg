@@ -1,12 +1,11 @@
 const db = require("../db");
 const { clean } = require("../utils/clean");
+const { releaseConnection } = require("../utils/connection");
 const {
   manualProductStatuses,
   isPositiveInteger,
   formatProduct,
-  lockProductForUpdate,
-  isProductOwner,
-  hasActivePendingSwap,
+  lockProductForMutation,
 } = require("../services/productService");
 
 async function updateProductStatus(req, res) {
@@ -38,28 +37,19 @@ async function updateProductStatus(req, res) {
     await connection.beginTransaction();
     transactionStarted = true;
 
-    const product = await lockProductForUpdate(connection, productId);
-    if (!product) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(404).json({ error: "Carta non trovata" });
-    }
-
-    if (!isProductOwner(product, ownerId)) {
+    const access = await lockProductForMutation(
+      connection,
+      productId,
+      ownerId,
+    );
+    if (access.error) {
       await connection.rollback();
       transactionStarted = false;
       return res
-        .status(403)
-        .json({ error: "Non sei il proprietario di questa carta" });
+        .status(access.error.status)
+        .json({ error: access.error.message });
     }
-
-    if (await hasActivePendingSwap(connection, productId)) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(409).json({
-        error: "La carta è inclusa in una proposta di scambio attiva",
-      });
-    }
+    const { product } = access;
 
     if (["in_negotiation", "completed", "donated"].includes(product.status)) {
       await connection.rollback();
@@ -104,7 +94,7 @@ async function updateProductStatus(req, res) {
       .status(500)
       .json({ error: "Errore durante l'aggiornamento dello stato della carta" });
   } finally {
-    if (connection) connection.release();
+    releaseConnection(connection);
   }
 
 }
@@ -125,25 +115,19 @@ async function relistProduct(req, res) {
     connection = await db.getConnection();
     await connection.beginTransaction();
     transactionStarted = true;
-    const product = await lockProductForUpdate(connection, productId);
-    if (!product) {
+    const access = await lockProductForMutation(
+      connection,
+      productId,
+      ownerId,
+    );
+    if (access.error) {
       await connection.rollback();
       transactionStarted = false;
-      return res.status(404).json({ error: "Carta non trovata" });
+      return res
+        .status(access.error.status)
+        .json({ error: access.error.message });
     }
-
-    if (!isProductOwner(product, ownerId)) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(403).json({ error: "Non sei il proprietario di questa carta" });
-    }
-    if (await hasActivePendingSwap(connection, productId)) {
-      await connection.rollback();
-      transactionStarted = false;
-      return res.status(409).json({
-        error: "La carta è inclusa in una proposta di scambio attiva",
-      });
-    }
+    const { product } = access;
 
     if (product.status !== "in_collection") {
       await connection.rollback();
@@ -182,7 +166,7 @@ async function relistProduct(req, res) {
       .status(500)
       .json({ error: "Errore durante la rilistatura della carta" });
   } finally {
-    if (connection) connection.release();
+    releaseConnection(connection);
   }
 
 }

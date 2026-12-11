@@ -109,6 +109,45 @@ function isProductOwner(product, ownerId) {
   return Number(product.owner_id) === Number(ownerId);
 }
 
+async function lockProductForMutation(
+  connection,
+  productId,
+  ownerId,
+  { full = false, validateOwner, validateBeforeActiveSwap } = {},
+) {
+  // Keep endpoint-specific checks in their original position in the sequence.
+  const product = await lockProductForUpdate(connection, productId, { full });
+  if (!product) {
+    return { error: { status: 404, message: "Carta non trovata" } };
+  }
+
+  const ownerError = validateOwner?.();
+  if (ownerError) return { error: ownerError };
+
+  if (!isProductOwner(product, ownerId)) {
+    return {
+      error: {
+        status: 403,
+        message: "Non sei il proprietario di questa carta",
+      },
+    };
+  }
+
+  const statusError = validateBeforeActiveSwap?.(product);
+  if (statusError) return { error: statusError };
+
+  if (await hasActivePendingSwap(connection, productId)) {
+    return {
+      error: {
+        status: 409,
+        message: "La carta è inclusa in una proposta di scambio attiva",
+      },
+    };
+  }
+
+  return { product };
+}
+
 function normalizePhotos(body, existing) {
   const photosWasProvided = Object.hasOwn(body, "photos");
   const imageWasProvided = Object.hasOwn(body, "image_url");
@@ -248,4 +287,5 @@ module.exports = {
   lockProductForUpdate,
   isProductOwner,
   hasActivePendingSwap,
+  lockProductForMutation,
 };
