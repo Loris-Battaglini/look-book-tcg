@@ -113,8 +113,12 @@ async function applySwapCashAdjustment(connection, order, users) {
   return true;
 }
 
-async function countActiveSwapOrdersForProduct(connection, productId) {
-  const [orders] = await connection.query(
+async function releaseProductIfNoActiveSwaps(
+  connection,
+  productId,
+  { requireNegotiation = true } = {},
+) {
+  const [activeOrders] = await connection.query(
     `SELECT COUNT(*) AS total
      FROM swap_order_products sop
      JOIN swap_orders so ON so.id = sop.swap_order_id
@@ -123,19 +127,18 @@ async function countActiveSwapOrdersForProduct(connection, productId) {
        AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)`,
     [productId],
   );
-  return Number(orders[0]?.total || 0);
+  if (Number(activeOrders[0]?.total || 0) !== 0) return false;
+
+  const updateQuery = requireNegotiation
+    ? "UPDATE products SET status = 'available' WHERE id = ? AND status = 'in_negotiation'"
+    : "UPDATE products SET status = 'available' WHERE id = ?";
+  await connection.query(updateQuery, [productId]);
+  return true;
 }
 
 async function restoreProductsIfUnused(conn, productIds) {
   for (const productId of productIds) {
-    if (await countActiveSwapOrdersForProduct(conn, productId) === 0) {
-      await conn.query(
-        `UPDATE products
-         SET status = 'available'
-         WHERE id = ? AND status = 'in_negotiation'`,
-        [productId],
-      );
-    }
+    await releaseProductIfNoActiveSwaps(conn, productId);
   }
 }
 
@@ -194,15 +197,7 @@ async function expirePendingSwaps() {
 
       for (const product of products) {
         if (product.status !== "in_negotiation") continue;
-
-        if (await countActiveSwapOrdersForProduct(connection, product.id) === 0) {
-          await connection.query(
-            `UPDATE products
-             SET status = 'available'
-             WHERE id = ? AND status = 'in_negotiation'`,
-            [product.id],
-          );
-        }
+        await releaseProductIfNoActiveSwaps(connection, product.id);
       }
     }
 
@@ -461,7 +456,7 @@ module.exports = {
   restoreProductsIfUnused,
   lockSwapParticipants,
   applySwapCashAdjustment,
-  countActiveSwapOrdersForProduct,
+  releaseProductIfNoActiveSwaps,
 };
 // GET /api/swaps/:id - Dettaglio singolo ordine di scambio
 async function getSwapById(req, res) {

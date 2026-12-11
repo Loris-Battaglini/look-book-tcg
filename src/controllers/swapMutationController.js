@@ -3,7 +3,7 @@ const { clean } = require("../utils/clean");
 const {
   lockSwapParticipants,
   applySwapCashAdjustment,
-  countActiveSwapOrdersForProduct,
+  releaseProductIfNoActiveSwaps,
 } = require("./swapController");
 
 function isPositiveInteger(value) {
@@ -26,6 +26,114 @@ function parseProductIds(value, field) {
     return { error: `${field} non può contenere ID duplicati` };
   }
   return { ids };
+}
+
+function validateProductSelections(body) {
+  const offeredResult = parseProductIds(
+    body.offered_product_ids,
+    "offered_product_ids",
+  );
+  const requestedResult = parseProductIds(
+    body.requested_product_ids,
+    "requested_product_ids",
+  );
+  if (offeredResult.error) return { error: offeredResult.error };
+  if (requestedResult.error) return { error: requestedResult.error };
+
+  const offeredIds = offeredResult.ids;
+  const requestedIds = requestedResult.ids;
+  if (offeredIds.some((id) => requestedIds.includes(id))) {
+    return {
+      error: "Una carta non può essere offerta e richiesta nello stesso scambio",
+    };
+  }
+  return { offeredIds, requestedIds };
+}
+
+function normalizeCashAdjustment(value) {
+  if (
+    value !== undefined &&
+    value !== null &&
+    typeof value !== "number" &&
+    typeof value !== "string"
+  ) {
+    return { error: "cash_adjustment non valido" };
+  }
+  return {
+    value:
+      value !== undefined && value !== null && String(value).trim() !== ""
+        ? Number(value)
+        : 0,
+  };
+}
+
+function validateCashAdjustment(cashAdjustment, hasOfferedProducts, hasRequestedProducts) {
+  if (
+    (!hasOfferedProducts && !hasRequestedProducts) ||
+    !Number.isFinite(cashAdjustment) ||
+    Math.abs(cashAdjustment) > 99999999.99 ||
+    Math.abs(cashAdjustment * 100 - Math.round(cashAdjustment * 100)) > 1e-7
+  ) {
+    return "Servono proposer_id, almeno una carta tra offered_product_ids e requested_product_ids e un cash_adjustment valido";
+  }
+  if (!hasOfferedProducts && cashAdjustment <= 0) {
+    return "Per acquistare una carta senza offrirne altre è necessario indicare un conguaglio positivo";
+  }
+  if (!hasRequestedProducts && cashAdjustment >= 0) {
+    return "Per cedere una carta senza richiederne altre è necessario indicare un conguaglio negativo";
+  }
+  return null;
+}
+
+function validateCreateSwapPayload(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { status: 400, error: "Il body deve essere un oggetto JSON" };
+  }
+
+  if (!isPositiveInteger(body.proposer_id)) {
+    return { status: 400, error: "proposer_id non valido" };
+  }
+  const proposerId = Number(body.proposer_id);
+  const products = validateProductSelections(body);
+  if (products.error) return { status: 400, error: products.error };
+
+  const cash = normalizeCashAdjustment(body.cash_adjustment);
+  if (cash.error) return { status: 400, error: cash.error };
+
+  const messageValue = body.message;
+  if (
+    (messageValue !== undefined &&
+      messageValue !== null &&
+      typeof messageValue !== "string") ||
+    (typeof messageValue === "string" && messageValue.length > 5000)
+  ) {
+    return {
+      status: 400,
+      error: "message deve essere una stringa di massimo 5000 caratteri",
+    };
+  }
+
+  const hasOfferedProducts = products.offeredIds.length > 0;
+  const hasRequestedProducts = products.requestedIds.length > 0;
+  const cashError = validateCashAdjustment(
+    cash.value,
+    hasOfferedProducts,
+    hasRequestedProducts,
+  );
+  if (cashError) return { status: 400, error: cashError };
+
+  return {
+    value: {
+      proposerId,
+      offeredIds: products.offeredIds,
+      requestedIds: products.requestedIds,
+      cashAdjustment: cash.value,
+      message: clean(messageValue) || null,
+      hasOfferedProducts,
+      hasRequestedProducts,
+      allProductIds: [...products.offeredIds, ...products.requestedIds],
+    },
+  };
 }
 
 function getPayerId(order) {
@@ -106,86 +214,27 @@ async function finalizeSwap(connection, order, offeredIds, requestedIds) {
   );
   for (const item of otherItems) {
     if (involvedIds.includes(Number(item.product_id))) continue;
-    if (await countActiveSwapOrdersForProduct(connection, item.product_id) === 0) {
-      await connection.query(
-        "UPDATE products SET status = 'available' WHERE id = ? AND status = 'in_negotiation'",
-        [item.product_id],
-      );
-    }
+    await releaseProductIfNoActiveSwaps(connection, item.product_id);
   }
 }
 
 
 async function createSwap(req, res) {
   const body = req.body;
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return res.status(400).json({ error: "Il body deve essere un oggetto JSON" });
+  const validation = validateCreateSwapPayload(body);
+  if (validation.error) {
+    return res.status(validation.status).json({ error: validation.error });
   }
-  const proposerId = Number(body.proposer_id);
-  if (!isPositiveInteger(body.proposer_id)) {
-    return res.status(400).json({ error: "proposer_id non valido" });
-  }
-  const offeredResult = parseProductIds(body.offered_product_ids, "offered_product_ids");
-  const requestedResult = parseProductIds(body.requested_product_ids, "requested_product_ids");
-  if (offeredResult.error) return res.status(400).json({ error: offeredResult.error });
-  if (requestedResult.error) return res.status(400).json({ error: requestedResult.error });
-  const offeredIds = offeredResult.ids;
-  const requestedIds = requestedResult.ids;
-  const overlap = offeredIds.filter((id) => requestedIds.includes(id));
-  if (overlap.length > 0) {
-    return res.status(400).json({ error: "Una carta non può essere offerta e richiesta nello stesso scambio" });
-  }
-  const cashInput = body.cash_adjustment;
-  if (
-    cashInput !== undefined &&
-    cashInput !== null &&
-    typeof cashInput !== "number" &&
-    typeof cashInput !== "string"
-  ) {
-    return res.status(400).json({ error: "cash_adjustment non valido" });
-  }
-  const cashAdjustment =
-    cashInput !== undefined && cashInput !== null && String(cashInput).trim() !== ""
-      ? Number(cashInput)
-      : 0;
-  const messageValue = body.message;
-  if (
-    (messageValue !== undefined && messageValue !== null && typeof messageValue !== "string") ||
-    (typeof messageValue === "string" && messageValue.length > 5000)
-  ) {
-    return res.status(400).json({ error: "message deve essere una stringa di massimo 5000 caratteri" });
-  }
-  const message = clean(messageValue) || null;
-  const hasOfferedProducts = offeredIds.length > 0;
-  const hasRequestedProducts = requestedIds.length > 0;
-
-  if (
-    (!hasOfferedProducts && !hasRequestedProducts) ||
-    !Number.isFinite(cashAdjustment) ||
-    Math.abs(cashAdjustment) > 99999999.99 ||
-    Math.abs(cashAdjustment * 100 - Math.round(cashAdjustment * 100)) > 1e-7
-  ) {
-    return res.status(400).json({
-      error:
-        "Servono proposer_id, almeno una carta tra offered_product_ids e requested_product_ids e un cash_adjustment valido",
-    });
-  }
-
-  if (!hasOfferedProducts && cashAdjustment <= 0) {
-    return res.status(400).json({
-      error:
-        "Per acquistare una carta senza offrirne altre è necessario indicare un conguaglio positivo",
-    });
-  }
-
-  if (!hasRequestedProducts && cashAdjustment >= 0) {
-    return res.status(400).json({
-      error:
-        "Per cedere una carta senza richiederne altre è necessario indicare un conguaglio negativo",
-    });
-  }
-
-  const allProductIds = [...offeredIds, ...requestedIds];
+  const {
+    proposerId,
+    offeredIds,
+    requestedIds,
+    cashAdjustment,
+    message,
+    hasOfferedProducts,
+    hasRequestedProducts,
+    allProductIds,
+  } = validation.value;
   let connection;
   let transactionStarted = false;
 
@@ -512,12 +561,9 @@ async function respondToSwap(req, res) {
 
       // Ripristina solo le carte senza altri scambi attivi.
       for (const productId of involvedIds) {
-        if (await countActiveSwapOrdersForProduct(connection, productId) === 0) {
-          await connection.query(
-            "UPDATE products SET status = 'available' WHERE id = ?",
-            [productId],
-          );
-        }
+        await releaseProductIfNoActiveSwaps(connection, productId, {
+          requireNegotiation: false,
+        });
       }
 
       await connection.commit();
