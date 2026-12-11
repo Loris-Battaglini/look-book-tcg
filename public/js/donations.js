@@ -1,6 +1,7 @@
 import {
   makeElement, renderEmpty, requestApi, requiredId, showLocalError, showResponse, statusLabels,
 } from "./ui.js";
+import { refreshCatalog } from "./catalog.js";
 
 let partnerCharities = [];
 
@@ -336,8 +337,11 @@ export function initializeDonations() {
             `Donazione registrata: la carta #${productId} è stata donata.`;
           feedback.className = "footnote feedback-success";
           document.getElementById("donationDedicationNote").value = "";
-          await refreshDonationHistory(false);
-          await refreshDonationProducts(false);
+          await Promise.all([
+            refreshDonationHistory(false),
+            refreshDonationProducts(false),
+            refreshCatalog(),
+          ]);
         } else {
           const errorMessage =
             result?.payload &&

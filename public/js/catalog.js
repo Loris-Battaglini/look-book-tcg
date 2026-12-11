@@ -154,15 +154,18 @@ async function saveUser(method, body, selectedUserId) {
 }
 
 function renderProducts(products) {
-  document.getElementById("productCount").textContent = String(
-    products.length,
+  const activeProducts = products.filter(
+    (product) => product.status !== "donated",
   );
-  if (!products.length) {
+  document.getElementById("productCount").textContent = String(
+    activeProducts.length,
+  );
+  if (!activeProducts.length) {
     renderEmpty(productList, "Nessuna carta disponibile in vetrina.");
     return;
   }
 
-  const cards = products.map((product) => {
+  const cards = activeProducts.map((product) => {
     const card = makeElement("article", "product-card");
     const top = makeElement("div", "product-topline");
     const title = makeElement(
@@ -241,13 +244,16 @@ function renderProducts(products) {
 }
 
 function renderCollections(products, users) {
+  const collectionProducts = products.filter(
+    (product) => product.status === "in_collection",
+  );
   document.getElementById("collectionCount").textContent = String(
-    products.length,
+    collectionProducts.length,
   );
   const collections = users
     .map((user) => ({
       user,
-      products: products.filter(
+      products: collectionProducts.filter(
         (product) => Number(product.owner_id) === Number(user.id),
       ),
     }))
