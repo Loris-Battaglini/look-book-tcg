@@ -67,6 +67,14 @@ function normalizeUser(body, { replace = false } = {}) {
   return { values };
 }
 
+async function lockUserForUpdate(connection, userId) {
+  const [users] = await connection.query(
+    "SELECT id FROM users WHERE id = ? FOR UPDATE",
+    [userId],
+  );
+  return users[0] || null;
+}
+
 async function updateUser(req, res, replace) {
   const userId = Number(req.params.id);
   if (!isPositiveInteger(userId)) {
@@ -85,11 +93,8 @@ async function updateUser(req, res, replace) {
     await connection.beginTransaction();
     transactionStarted = true;
 
-    const [existingUsers] = await connection.query(
-      "SELECT id FROM users WHERE id = ? FOR UPDATE",
-      [userId],
-    );
-    if (existingUsers.length === 0) {
+    const existingUser = await lockUserForUpdate(connection, userId);
+    if (!existingUser) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(404).json({ error: "Utente non trovato" });
@@ -207,11 +212,8 @@ router.delete("/:id", async (req, res) => {
     await connection.beginTransaction();
     transactionStarted = true;
 
-    const [users] = await connection.query(
-      "SELECT id FROM users WHERE id = ? FOR UPDATE",
-      [userId],
-    );
-    if (users.length === 0) {
+    const user = await lockUserForUpdate(connection, userId);
+    if (!user) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(404).json({ error: "Utente non trovato" });

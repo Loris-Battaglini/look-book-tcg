@@ -6,6 +6,8 @@ const {
   isPositiveInteger,
   normalizeProduct,
   formatProduct,
+  lockProductForUpdate,
+  isProductOwner,
   hasActivePendingSwap,
 } = require("../services/productService");
 
@@ -22,23 +24,21 @@ async function updateProduct(req, res, replace) {
     await connection.beginTransaction();
     transactionStarted = true;
 
-    const [products] = await connection.query(
-      "SELECT * FROM products WHERE id = ? FOR UPDATE",
-      [productId],
-    );
-    if (products.length === 0) {
+    const product = await lockProductForUpdate(connection, productId, {
+      full: true,
+    });
+    if (!product) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(404).json({ error: "Carta non trovata" });
     }
 
-    const product = products[0];
     if (!isPositiveInteger(req.body && req.body.owner_id)) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(400).json({ error: "owner_id è obbligatorio" });
     }
-    if (Number(product.owner_id) !== Number(req.body.owner_id)) {
+    if (!isProductOwner(product, req.body.owner_id)) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(403).json({ error: "Non sei il proprietario di questa carta" });
@@ -317,17 +317,13 @@ async function deleteProduct(req, res) {
     connection = await db.getConnection();
     await connection.beginTransaction();
     transactionStarted = true;
-    const [products] = await connection.query(
-      "SELECT id, owner_id, status FROM products WHERE id = ? FOR UPDATE",
-      [productId],
-    );
-    if (products.length === 0) {
+    const product = await lockProductForUpdate(connection, productId);
+    if (!product) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(404).json({ error: "Carta non trovata" });
     }
-    const product = products[0];
-    if (Number(product.owner_id) !== ownerId) {
+    if (!isProductOwner(product, ownerId)) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(403).json({ error: "Non sei il proprietario di questa carta" });

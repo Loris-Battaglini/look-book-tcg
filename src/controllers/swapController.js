@@ -113,21 +113,22 @@ async function applySwapCashAdjustment(connection, order, users) {
   return true;
 }
 
+async function countActiveSwapOrdersForProduct(connection, productId) {
+  const [orders] = await connection.query(
+    `SELECT COUNT(*) AS total
+     FROM swap_order_products sop
+     JOIN swap_orders so ON so.id = sop.swap_order_id
+     WHERE sop.product_id = ?
+       AND (so.status = 'pending' OR so.status = 'awaiting_payment')
+       AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)`,
+    [productId],
+  );
+  return Number(orders[0]?.total || 0);
+}
+
 async function restoreProductsIfUnused(conn, productIds) {
   for (const productId of productIds) {
-    const [pendingOthers] = await conn.query(
-      `
-      SELECT COUNT(*) AS total
-      FROM swap_order_products sop
-      JOIN swap_orders so ON so.id = sop.swap_order_id
-      WHERE sop.product_id = ?
-        AND (so.status = 'pending' OR so.status = 'awaiting_payment')
-        AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)
-      `,
-      [productId],
-    );
-
-    if (Number(pendingOthers[0]?.total || 0) === 0) {
+    if (await countActiveSwapOrdersForProduct(conn, productId) === 0) {
       await conn.query(
         `UPDATE products
          SET status = 'available'
@@ -194,17 +195,7 @@ async function expirePendingSwaps() {
       for (const product of products) {
         if (product.status !== "in_negotiation") continue;
 
-        const [activeOrders] = await connection.query(
-          `SELECT COUNT(*) AS total
-           FROM swap_order_products sop
-           JOIN swap_orders so ON so.id = sop.swap_order_id
-           WHERE sop.product_id = ?
-             AND (so.status = 'pending' OR so.status = 'awaiting_payment')
-             AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)`,
-          [product.id],
-        );
-
-        if (Number(activeOrders[0]?.total || 0) === 0) {
+        if (await countActiveSwapOrdersForProduct(connection, product.id) === 0) {
           await connection.query(
             `UPDATE products
              SET status = 'available'
@@ -470,6 +461,7 @@ module.exports = {
   restoreProductsIfUnused,
   lockSwapParticipants,
   applySwapCashAdjustment,
+  countActiveSwapOrdersForProduct,
 };
 // GET /api/swaps/:id - Dettaglio singolo ordine di scambio
 async function getSwapById(req, res) {

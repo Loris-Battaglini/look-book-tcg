@@ -96,6 +96,19 @@ function formatProduct(row) {
   return { ...row, image_url: imageUrl, photos: photos.slice(0, 10) };
 }
 
+async function lockProductForUpdate(connection, productId, { full = false } = {}) {
+  const columns = full ? "*" : "id, owner_id, status";
+  const [products] = await connection.query(
+    `SELECT ${columns} FROM products WHERE id = ? FOR UPDATE`,
+    [productId],
+  );
+  return products[0] || null;
+}
+
+function isProductOwner(product, ownerId) {
+  return Number(product.owner_id) === Number(ownerId);
+}
+
 function normalizePhotos(body, existing) {
   const photosWasProvided = Object.hasOwn(body, "photos");
   const imageWasProvided = Object.hasOwn(body, "image_url");
@@ -225,7 +238,6 @@ async function hasActivePendingSwap(connection, productId) {
   return orders.length > 0;
 }
 
-
 module.exports = {
   productStatuses,
   manualProductStatuses,
@@ -233,5 +245,7 @@ module.exports = {
   isPositiveInteger,
   normalizeProduct,
   formatProduct,
+  lockProductForUpdate,
+  isProductOwner,
   hasActivePendingSwap,
 };

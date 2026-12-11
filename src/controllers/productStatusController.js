@@ -4,6 +4,8 @@ const {
   manualProductStatuses,
   isPositiveInteger,
   formatProduct,
+  lockProductForUpdate,
+  isProductOwner,
   hasActivePendingSwap,
 } = require("../services/productService");
 
@@ -36,19 +38,14 @@ async function updateProductStatus(req, res) {
     await connection.beginTransaction();
     transactionStarted = true;
 
-    const [rows] = await connection.query(
-      "SELECT id, owner_id, status FROM products WHERE id = ? FOR UPDATE",
-      [productId],
-    );
-
-    if (rows.length === 0) {
+    const product = await lockProductForUpdate(connection, productId);
+    if (!product) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(404).json({ error: "Carta non trovata" });
     }
 
-    const product = rows[0];
-    if (Number(product.owner_id) !== ownerId) {
+    if (!isProductOwner(product, ownerId)) {
       await connection.rollback();
       transactionStarted = false;
       return res
@@ -128,19 +125,14 @@ async function relistProduct(req, res) {
     connection = await db.getConnection();
     await connection.beginTransaction();
     transactionStarted = true;
-    const [rows] = await connection.query(
-      "SELECT id, owner_id, status FROM products WHERE id = ? FOR UPDATE",
-      [productId],
-    );
-
-    if (rows.length === 0) {
+    const product = await lockProductForUpdate(connection, productId);
+    if (!product) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(404).json({ error: "Carta non trovata" });
     }
 
-    const product = rows[0];
-    if (Number(product.owner_id) !== ownerId) {
+    if (!isProductOwner(product, ownerId)) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(403).json({ error: "Non sei il proprietario di questa carta" });

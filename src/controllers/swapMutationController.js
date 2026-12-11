@@ -3,6 +3,7 @@ const { clean } = require("../utils/clean");
 const {
   lockSwapParticipants,
   applySwapCashAdjustment,
+  countActiveSwapOrdersForProduct,
 } = require("./swapController");
 
 function isPositiveInteger(value) {
@@ -31,6 +32,19 @@ function getPayerId(order) {
   return Number(order.cash_adjustment) > 0
     ? Number(order.proposer_id)
     : Number(order.receiver_id);
+}
+
+async function insertSwapProducts(connection, swapOrderId, productIds, side) {
+  const insertQuery =
+    side === "offered"
+      ? `INSERT INTO swap_order_products (swap_order_id, product_id, side)
+         VALUES (?, ?, 'offered')`
+      : `INSERT INTO swap_order_products (swap_order_id, product_id, side)
+         VALUES (?, ?, 'requested')`;
+
+  for (const productId of productIds) {
+    await connection.query(insertQuery, [swapOrderId, productId]);
+  }
 }
 
 async function finalizeSwap(connection, order, offeredIds, requestedIds) {
@@ -92,16 +106,7 @@ async function finalizeSwap(connection, order, offeredIds, requestedIds) {
   );
   for (const item of otherItems) {
     if (involvedIds.includes(Number(item.product_id))) continue;
-    const [activeOrders] = await connection.query(
-      `SELECT COUNT(*) AS total
-       FROM swap_order_products sop
-       JOIN swap_orders so ON so.id = sop.swap_order_id
-       WHERE sop.product_id = ?
-         AND (so.status = 'pending' OR so.status = 'awaiting_payment')
-         AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)`,
-      [item.product_id],
-    );
-    if (Number(activeOrders[0]?.total || 0) === 0) {
+    if (await countActiveSwapOrdersForProduct(connection, item.product_id) === 0) {
       await connection.query(
         "UPDATE products SET status = 'available' WHERE id = ? AND status = 'in_negotiation'",
         [item.product_id],
@@ -303,21 +308,8 @@ async function createSwap(req, res) {
     const swapOrderId = orderResult.insertId;
 
     // 5. Collega i prodotti offerti e richiesti allo scambio
-    for (const productId of offeredIds) {
-      await connection.query(
-        `INSERT INTO swap_order_products (swap_order_id, product_id, side)
-         VALUES (?, ?, 'offered')`,
-        [swapOrderId, productId],
-      );
-    }
-
-    for (const productId of requestedIds) {
-      await connection.query(
-        `INSERT INTO swap_order_products (swap_order_id, product_id, side)
-         VALUES (?, ?, 'requested')`,
-        [swapOrderId, productId],
-      );
-    }
+    await insertSwapProducts(connection, swapOrderId, offeredIds, "offered");
+    await insertSwapProducts(connection, swapOrderId, requestedIds, "requested");
 
     // 6. Aggiorna i prodotti coinvolti a 'in_negotiation'
     await connection.query(
@@ -520,17 +512,7 @@ async function respondToSwap(req, res) {
 
       // Ripristina solo le carte senza altri scambi attivi.
       for (const productId of involvedIds) {
-        const [pendingOthers] = await connection.query(
-          `SELECT COUNT(*) AS total
-           FROM swap_order_products sop
-           JOIN swap_orders so ON so.id = sop.swap_order_id
-           WHERE sop.product_id = ?
-             AND (so.status = 'pending' OR so.status = 'awaiting_payment')
-             AND so.created_at > DATE_SUB(NOW(), INTERVAL 3 DAY)`,
-          [productId],
-        );
-
-        if (pendingOthers[0].total === 0) {
+        if (await countActiveSwapOrdersForProduct(connection, productId) === 0) {
           await connection.query(
             "UPDATE products SET status = 'available' WHERE id = ?",
             [productId],
