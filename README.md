@@ -146,14 +146,18 @@ Le proposte possono includere un messaggio e un conguaglio (`cash_adjustment`). 
 │   ├── db.js                        # Pool MySQL e configurazione DB_*
 │   ├── controllers/                 # Handler HTTP per prodotti, slab, scambi e donazioni
 │   ├── routes/                      # Endpoint utenti, prodotti, slab, scambi, donazioni
-│   ├── services/                    # Normalizzazione prodotti, OCR slab e stima prezzo
-│   └── utils/clean.js               # Normalizzazione input condivisa
+│   ├── services/                    # Normalizzazione e lock prodotti, OCR slab e stima prezzo
+│   └── utils/
+│       ├── clean.js                 # Normalizzazione input condivisa
+│       └── connection.js            # Rilascio condiviso delle connessioni
 ├── test/                            # Suite Node.js con Sinon
 ├── uploads/slabs/                   # File runtime ignorati da Git
 ├── .gitignore
 ├── package.json
 └── README.md
 ```
+
+Le mutazioni prodotto condividono `lockProductForMutation`, che blocca la riga con `FOR UPDATE` e mantiene l'ordine dei controlli specifici di ciascun flusso. `respondToSwap` e `paySwap` riutilizzano `lockSwapOrderForUpdate`; il rilascio delle connessioni è centralizzato in `src/utils/connection.js`. Sono helper interni: non cambiano endpoint, risposte HTTP o comportamento transazionale.
 
 Non esiste una cartella `src/config/` nell'albero attuale. Le variabili di configurazione sono lette direttamente dai moduli indicati nella sezione di avvio.
 
