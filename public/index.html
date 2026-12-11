@@ -63,6 +63,64 @@
               </div>
             </div>
 
+            <div class="data-block user-management">
+              <div class="subheading">
+                <h3>Gestione utenti</h3>
+              </div>
+              <div class="stacked-forms user-management-forms">
+                <form id="createUserForm" class="inner-form">
+                  <h3>Nuovo utente</h3>
+                  <div class="field-grid">
+                    <div class="field">
+                      <label for="newUserFirstName">Nome</label>
+                      <input id="newUserFirstName" name="first_name" maxlength="80" />
+                    </div>
+                    <div class="field">
+                      <label for="newUserLastName">Cognome</label>
+                      <input id="newUserLastName" name="last_name" maxlength="80" />
+                    </div>
+                    <div class="field">
+                      <label for="newUsername">Username</label>
+                      <input id="newUsername" name="username" maxlength="50" required />
+                    </div>
+                    <div class="field">
+                      <label for="newUserEmail">Email</label>
+                      <input id="newUserEmail" name="email" type="email" maxlength="120" required />
+                    </div>
+                  </div>
+                  <div class="form-actions">
+                    <button type="submit">Crea utente</button>
+                  </div>
+                </form>
+
+                <form id="editUserForm" class="inner-form">
+                  <h3>Modifica nome e cognome</h3>
+                  <div class="field-grid">
+                    <div class="field full">
+                      <label for="editUserId">Utente</label>
+                      <select id="editUserId" required>
+                        <option value="">Carica gli utenti e selezionane uno</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="editUserFirstName">Nome</label>
+                      <input id="editUserFirstName" name="first_name" maxlength="80" />
+                    </div>
+                    <div class="field">
+                      <label for="editUserLastName">Cognome</label>
+                      <input id="editUserLastName" name="last_name" maxlength="80" />
+                    </div>
+                  </div>
+                  <div class="form-actions">
+                    <button type="submit">Salva modifiche</button>
+                  </div>
+                </form>
+              </div>
+              <p class="footnote user-management-feedback" id="userManagementFeedback" aria-live="polite">
+                Nome e cognome sono facoltativi; username ed email sono richiesti per la creazione.
+              </p>
+            </div>
+
             <div class="data-block">
               <div class="subheading">
                 <h3>Collezioni utenti</h3>

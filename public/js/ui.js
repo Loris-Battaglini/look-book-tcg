@@ -77,7 +77,7 @@ export async function requestApi(url, options = {}) {
         response.ok,
       );
     }
-    return { ok: response.ok, payload };
+    return { ok: response.ok, status: response.status, payload };
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Errore di rete";

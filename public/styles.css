@@ -350,6 +350,15 @@
         overflow-wrap: anywhere;
       }
 
+      .user-management-forms {
+        display: grid;
+        gap: 0.9rem;
+      }
+
+      .user-management-feedback {
+        min-height: 1.1em;
+      }
+
       .wallet-balance {
         display: block;
         width: fit-content;

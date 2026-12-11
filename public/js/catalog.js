@@ -12,8 +12,42 @@ import {
 const userList = document.getElementById("userList");
 const productList = document.getElementById("productList");
 const collectionList = document.getElementById("collectionList");
+const userEditorSelect = document.getElementById("editUserId");
+let currentUsers = [];
+
+function setUserFeedback(message, isSuccess = false) {
+  const feedback = document.getElementById("userManagementFeedback");
+  feedback.textContent = message;
+  feedback.className = `footnote user-management-feedback ${
+    isSuccess ? "feedback-success" : "feedback-error"
+  }`;
+}
+
+function fillUserEditor(user) {
+  document.getElementById("editUserFirstName").value = user.first_name || "";
+  document.getElementById("editUserLastName").value = user.last_name || "";
+}
 
 function renderUsers(users) {
+  currentUsers = Array.isArray(users) ? users : [];
+  const selectedId = userEditorSelect.value;
+  const options = [makeElement("option", "", "Seleziona un utente")];
+  options[0].value = "";
+  for (const user of currentUsers) {
+    const name = [user.first_name, user.last_name].filter(Boolean).join(" ");
+    const option = makeElement(
+      "option",
+      "",
+      `${name || user.username || "Utente"} (@${user.username}) · #${user.id}`,
+    );
+    option.value = String(user.id);
+    options.push(option);
+  }
+  userEditorSelect.replaceChildren(...options);
+  if (currentUsers.some((user) => String(user.id) === selectedId)) {
+    userEditorSelect.value = selectedId;
+  }
+
   document.getElementById("userCount").textContent = String(users.length);
   if (!users.length) {
     renderEmpty(userList, "Nessun utente trovato.");
@@ -23,9 +57,18 @@ function renderUsers(users) {
   const rows = users.map((user) => {
     const row = makeElement("div", "user-row");
     const details = makeElement("div");
+    const fullName = [user.first_name, user.last_name]
+      .filter(Boolean)
+      .join(" ");
     details.append(
-      makeElement("div", "user-name", user.username || "Utente"),
-      makeElement("div", "user-email", user.email || ""),
+      makeElement("div", "user-name", fullName || user.username || "Utente"),
+      makeElement(
+        "div",
+        "user-email",
+        `${user.username ? `@${user.username}` : ""}${
+          user.email ? ` · ${user.email}` : ""
+        }`,
+      ),
       makeElement(
         "span",
         "wallet-balance",
@@ -38,6 +81,76 @@ function renderUsers(users) {
     return row;
   });
   userList.replaceChildren(...rows);
+}
+
+async function refreshUsers(selectedUserId) {
+  const result = await requestApi("/api/users", { displayResponse: false });
+  if (!result?.ok) {
+    showResponse(
+      "Aggiornamento utenti non riuscito",
+      result?.payload ?? { error: "Richiesta non riuscita" },
+      false,
+    );
+    return false;
+  }
+
+  renderUsers(Array.isArray(result.payload) ? result.payload : []);
+  if (selectedUserId !== undefined) {
+    userEditorSelect.value = String(selectedUserId);
+    const selectedUser = currentUsers.find(
+      (user) => String(user.id) === userEditorSelect.value,
+    );
+    if (selectedUser) fillUserEditor(selectedUser);
+  }
+  return true;
+}
+
+function describeUserRequestError(result) {
+  const label =
+    result.status === 400
+      ? "Dati non validi (400)"
+      : result.status === 409
+        ? "Conflitto (409)"
+        : `Errore HTTP ${result.status}`;
+  const detail =
+    result.payload &&
+    typeof result.payload === "object" &&
+    !Array.isArray(result.payload)
+      ? result.payload.error
+      : null;
+  return `${label}: ${detail || "La richiesta non è stata completata."}`;
+}
+
+async function saveUser(method, body, selectedUserId) {
+  const url =
+    method === "POST" ? "/api/users" : `/api/users/${selectedUserId}`;
+  const result = await requestApi(url, { method, body });
+  if (!result) {
+    setUserFeedback("Errore di rete: l'utente non è stato salvato.");
+    return false;
+  }
+  if (!result.ok) {
+    setUserFeedback(describeUserRequestError(result));
+    return false;
+  }
+
+  const updatedUserId =
+    method === "POST" ? result.payload?.id : selectedUserId;
+  const refreshed = await refreshUsers(updatedUserId);
+  if (!refreshed) {
+    setUserFeedback(
+      "Utente salvato, ma non è stato possibile aggiornare la lista utenti.",
+    );
+    return false;
+  }
+
+  setUserFeedback(
+    method === "POST"
+      ? "Utente creato e lista aggiornata."
+      : "Dati anagrafici aggiornati e lista aggiornata.",
+    true,
+  );
+  return true;
 }
 
 function renderProducts(products) {
@@ -258,6 +371,52 @@ export async function refreshCatalog() {
 
 
 export function initializeCatalog() {
+  userEditorSelect.addEventListener("change", () => {
+    const selectedUser = currentUsers.find(
+      (user) => String(user.id) === userEditorSelect.value,
+    );
+    if (selectedUser) fillUserEditor(selectedUser);
+  });
+
+  document
+    .getElementById("createUserForm")
+    .addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const body = {
+        first_name:
+          document.getElementById("newUserFirstName").value.trim() || null,
+        last_name:
+          document.getElementById("newUserLastName").value.trim() || null,
+        username: document.getElementById("newUsername").value.trim(),
+        email: document.getElementById("newUserEmail").value.trim(),
+      };
+      if (await saveUser("POST", body)) {
+        document.getElementById("createUserForm").reset();
+      }
+    });
+
+  document
+    .getElementById("editUserForm")
+    .addEventListener("submit", async (event) => {
+      event.preventDefault();
+      try {
+        const userId = requiredId(userEditorSelect.value, "ID utente");
+        await saveUser(
+          "PATCH",
+          {
+            first_name:
+              document.getElementById("editUserFirstName").value.trim() || null,
+            last_name:
+              document.getElementById("editUserLastName").value.trim() || null,
+          },
+          userId,
+        );
+      } catch (error) {
+        setUserFeedback(error.message);
+        showLocalError(error);
+      }
+    });
+
   document.getElementById("loadUsers").addEventListener("click", async () => {
     const result = await requestApi("/api/users");
     if (result?.ok) {
