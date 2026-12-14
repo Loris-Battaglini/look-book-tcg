@@ -18,6 +18,10 @@ Applicazione web e API REST per il collezionismo di carte TCG gradate (slab). Lo
 - **Scambi:** proposte multi-carta, messaggio e conguaglio, transazioni atomiche, controlli di proprietà e anti-doppio-impegno. Se il pagante non ha saldo sufficiente all'accettazione, l'ordine passa a `awaiting_payment` e le carte restano protette in `in_negotiation`; il pagamento successivo completa trasferimenti e wallet in un'unica transazione. Gli ordini `pending` e `awaiting_payment` scadono dopo 72 ore e le carte tornano disponibili solo se non esistono altri scambi attivi.
 - **Donazioni e impatto sociale:** donazione di una slab a un progetto partner attivo, con dedica facoltativa; la transazione imposta il prodotto a `donated` e impedisce una seconda donazione dello stesso prodotto.
 
+### Perché non c'è un acquisto diretto ("Compra ora")
+
+Nel collezionismo, i prezzi delle carte possono essere molto variabili e soggetti a offerte al ribasso. Per questo motivo il semplice acquisto a prezzo fisso risulta meno efficace rispetto alla negoziazione. LookBook punta intenzionalmente sulla trattativa tramite scambi, con il supporto di conguagli economici, per riproporre una dinamica più vicina allo scambio diretto tra appassionati.
+
 ## Stack e requisiti
 
 - Node.js 18 o superiore
