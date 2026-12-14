@@ -128,7 +128,7 @@ DEALLOCATE PREPARE users_last_name_stmt;
 
 ALTER TABLE swap_orders
  MODIFY COLUMN status
-   ENUM('pending', 'accepted', 'rejected', 'cancelled', 'expired')
+   ENUM('pending', 'awaiting_payment', 'accepted', 'rejected', 'cancelled', 'expired')
    DEFAULT 'pending';
 
 SET @swap_status_created_index_exists = (

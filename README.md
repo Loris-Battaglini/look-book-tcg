@@ -2,6 +2,14 @@
 
 Applicazione web e API REST per il collezionismo di carte TCG gradate (slab). LookBook organizza profili e catalogo, facilita gli scambi tra collezionisti, presenta stime di prezzo con provenienza esplicita e include un flusso di donazione a progetti partner. La gestione dei certificati e le segnalazioni anti-fake supportano la catalogazione, ma non costituiscono una verifica esterna dell'autenticità.
 
+## Repository e stato del progetto
+
+- Repository GitHub: [Loris-Battaglini/look-book-tcg](https://github.com/Loris-Battaglini/look-book-tcg)
+- Codice verificato dalla suite locale del progetto: 103 test superati.
+- Non è disponibile un link di demo pubblica. Il progetto non è un sito statico e richiede Node.js, una base dati MySQL raggiungibile dall'applicazione e una configurazione delle variabili d'ambiente.
+- La pubblicazione statica del solo repository o della sola cartella `public/` mostra al massimo la documentazione o la pagina HTML, ma non avvia Express, il pool MySQL, le API, le transazioni né l'upload delle foto. Per una demo pubblica servono quindi un hosting applicativo compatibile con Node.js, MySQL o MariaDB gestiti, variabili `DB_*`, archiviazione persistente degli upload e configurazione HTTPS/dominio.
+- La console web inclusa è pensata come interfaccia locale/sandbox per esercitare le API; non include autenticazione reale, autorizzazioni robuste o gestione di più ambienti utente.
+
 ## Funzionalità
 
 - **Utenti e catalogo:** profili con username, email e saldo wallet; prodotti con titolo, set, ente e voto di gradazione, certificato, foto, valore stimato e stato.
